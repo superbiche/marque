@@ -8,7 +8,7 @@ This file is the canonical shared rule source for agents working on this repo; v
 
 `marque` is a Tauri-based desktop markdown viewer — a hard fork of GRVYDEV/marky (Apache-2.0), renamed and detached from upstream. Primary use case: viewing agent-generated plans and other markdown docs with good rendering of tables, code blocks, task lists, math, and mermaid diagrams. Launched via `marque FILENAME` to open a file or `marque FOLDER` to open a folder as a **folder workspace**. Folders persist across sessions (Obsidian-style), shown in a left sidebar. A **Cmd+K command palette** fuzzy-searches files across all folders.
 
-Live project state is NOT in this file: `ROADMAP.md` carries the wanted-later ledger, `MISSING.md` the current version's punch-list.
+Live project state is NOT in this file; open work is tracked in Fibery.
 
 ## Stack (authoritative — do not swap without asking)
 
@@ -19,7 +19,7 @@ Live project state is NOT in this file: `ROADMAP.md` carries the wanted-later le
 - **Shiki** — syntax highlighting (not highlight.js, not Prism)
 - **shadcn/ui** — UI component primitives (Radix-based, copied into `src/components/ui/`)
 - **Tailwind CSS** — styling
-- **mermaid** for diagrams (it bundles KaTeX for its own labels; markdown math is not rendered yet, see `ROADMAP.md`)
+- **mermaid** for diagrams (it bundles KaTeX for its own labels; markdown math is not rendered yet)
 - **nucleo** (Rust) — fuzzy matcher for Cmd+K file search
 - **cmdk** via shadcn `<Command />` — command palette UI
 - **notify** (Rust) — file watching per folder
