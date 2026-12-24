@@ -5,6 +5,7 @@ mod folder;
 mod fs;
 mod highlights;
 mod menu;
+mod paths;
 mod registry;
 mod search;
 mod settings;
@@ -388,7 +389,8 @@ pub fn run() {
         .setup(move |app| {
             settings::migrate_legacy_settings();
             let dir = settings_dir();
-            let loaded_settings = Settings::load_with_status(&dir)?;
+            let mut loaded_settings = Settings::load_with_status(&dir)?;
+            settings::migrate_verbatim_paths(&dir, &mut loaded_settings.settings);
             let registry: SharedRegistry = Arc::new(FolderRegistry::from_settings(loaded_settings.settings));
             let watchers: SharedWatchers = Arc::new(Watchers::default());
 

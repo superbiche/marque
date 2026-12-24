@@ -1,3 +1,4 @@
+use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -44,7 +45,7 @@ fn open(path: &Path) -> InitialTarget {
 
 pub(crate) fn classify(path: &Path) -> InitialTarget {
     let s = match path.to_str() {
-        Some(s) => s.to_string(),
+        Some(s) => paths::plain(s),
         None => return InitialTarget::None,
     };
     if path.is_dir() {
@@ -112,7 +113,7 @@ mod tests {
 
     /// The spelling `resolve` gives for an existing path.
     fn resolved(path: &Path) -> String {
-        fs::canonicalize(path).unwrap().to_str().unwrap().to_string()
+        paths::plain(fs::canonicalize(path).unwrap().to_str().unwrap())
     }
 
     #[test]
@@ -146,5 +147,19 @@ mod tests {
         // The plugin sends an empty string when it cannot read the directory.
         assert_eq!(resolve_from(&argv("Cargo.toml"), Path::new("")), InitialTarget::None);
         assert_eq!(resolve_from(&argv(""), dir.path()), InitialTarget::None);
+    }
+
+    #[test]
+    fn resolved_paths_are_never_verbatim() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        fs::write(&file, "x").unwrap();
+        for target in [
+            resolve(&argv(file.to_str().unwrap())),
+            resolve_from(&argv("a.md"), dir.path()),
+        ] {
+            let InitialTarget::File { path } = target else { panic!("expected a file") };
+            assert!(!path.starts_with(r"\\?\"), "{path}");
+        }
     }
 }

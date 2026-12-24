@@ -1,4 +1,5 @@
 use crate::folder::{folder_walk, has_ignored_component};
+use crate::paths;
 use crate::registry::SharedRegistry;
 use crate::settings::Folder;
 use ignore::gitignore::GitignoreBuilder;
@@ -57,6 +58,8 @@ pub fn watch_folder(
     folder_name: String,
     root: PathBuf,
 ) -> anyhow::Result<WatcherHandle> {
+    // Events repeat the spelling of the watched directory.
+    let root = paths::verbatim(&root);
     let weak_slot = Arc::new(parking_lot::Mutex::new(Weak::<WatcherInner>::new()));
     let callback_slot = Arc::clone(&weak_slot);
     let debouncer = new_debouncer(
@@ -112,13 +115,7 @@ impl WatcherInner {
         self.registry.refresh_folder(&self.folder_id);
         let _ = self.app.emit("folder://changed", &self.folder_id);
 
-        let paths: Vec<String> = relevant_paths
-            .iter()
-            .filter(|path| path.is_file())
-            .filter_map(|path| path.to_str().map(String::from))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let paths = changed_files(&relevant_paths);
         if !paths.is_empty() {
             let _ = self.app.emit("file://changed", &paths);
         }
@@ -294,6 +291,18 @@ fn changes_content(kind: &EventKind) -> bool {
         EventKind::Access(access) => matches!(access, AccessKind::Close(AccessMode::Write)),
         _ => true,
     }
+}
+
+/// The files among `paths`, once each, spelled as the frontend knows them: a
+/// folder is watched under its verbatim path on Windows.
+fn changed_files(paths: &[&Path]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| path.to_str().map(paths::plain))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// The paths of a batch of events that the folder watcher reacts to.
@@ -604,6 +613,19 @@ mod tests {
         assert!(event_path_is_ignored(dir.path(), &dir.path().join("generated/output.md")));
         assert!(!event_path_is_ignored(dir.path(), &dir.path().join("docs/readme.md")));
         assert!(!event_path_is_ignored(dir.path(), &dir.path().join(".gitignore")));
+    }
+
+    /// Meaningful on Windows, where the watch reports verbatim paths.
+    #[test]
+    fn changed_files_are_listed_once_and_never_spelled_verbatim() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.md"), "x").unwrap();
+        let reported = dir.path().join("a.md").canonicalize().unwrap();
+
+        let changed = changed_files(&[&reported, &reported, dir.path()]);
+
+        assert_eq!(changed, [paths::plain(reported.to_str().unwrap())]);
+        assert!(!changed[0].starts_with(r"\\?\"), "{}", changed[0]);
     }
 
     #[test]

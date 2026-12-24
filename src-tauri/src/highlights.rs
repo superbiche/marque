@@ -34,6 +34,7 @@
 //! fail-if-exists); every corrupt/invalid backup is 0600 on Unix.
 
 use crate::error::AppResult;
+use crate::paths;
 use anyhow::Context;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE_NAME: &str = "highlights.json";
+/// Names the copies that `migrate_verbatim_paths` keeps.
+pub const BEFORE_PLAIN_PATHS: &str = "pre-plain-paths";
 const KEY_NAME: &str = "highlights.key";
 pub const CURRENT_VERSION: u32 = 2;
 
@@ -84,7 +87,7 @@ pub struct Anchor {
     pub hash: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Highlight {
     pub id: String,
@@ -344,6 +347,56 @@ impl HighlightsFile {
         Ok(())
     }
 
+    /// Move the highlights stored under a `\\?\` path to the plain path,
+    /// after those already stored there. The file is copied aside first, and
+    /// a second run finds nothing to do. Nothing is dropped: a list that would
+    /// pass `MAX_HIGHLIGHTS_PER_FILE` stays where it is. A file that does not
+    /// parse is left to `load`.
+    pub fn migrate_verbatim_paths(dir: &Path) -> AppResult<()> {
+        let _guard = RMW_LOCK.lock();
+        let p = dir.join(FILE_NAME);
+        if !p.exists() {
+            return Ok(());
+        }
+        // Not through `load_unlocked`: nothing is to be filtered here.
+        let Ok(mut file) = serde_json::from_str::<HighlightsFile>(&std::fs::read_to_string(&p)?)
+        else {
+            return Ok(());
+        };
+        if file.version != CURRENT_VERSION || !file.plain_paths() {
+            return Ok(());
+        }
+        copy_with_suffix(&p, BEFORE_PLAIN_PATHS)?;
+        file.save(dir)
+    }
+
+    fn plain_paths(&mut self) -> bool {
+        let mut respelled: Vec<(String, String)> = self
+            .files
+            .keys()
+            .map(|path| (path.clone(), paths::plain(path)))
+            .filter(|(old, new)| old != new)
+            .collect();
+        respelled.sort();
+        let mut changed = false;
+        for (old, new) in respelled {
+            if self.get(&old).len() + self.get(&new).len() > MAX_HIGHLIGHTS_PER_FILE {
+                continue;
+            }
+            let Some(moved) = self.files.remove(&old) else {
+                continue;
+            };
+            let target = self.files.entry(new).or_default();
+            for highlight in moved {
+                if !target.contains(&highlight) {
+                    target.push(highlight);
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// `load_unlocked`, serialized with `update_path` (and with other
     /// loads) by `RMW_LOCK`: a read — `get_highlights`,
     /// `list_highlighted_paths` — can never interleave with a save's
@@ -488,17 +541,18 @@ fn preserve_with_suffix(path: &Path, suffix: &str) -> AppResult<PathBuf> {
 /// file must stay in place for the F10 flow, where `load` filters it and
 /// every subsequent load re-filters it, while the original is preserved
 /// against later saves.
-fn copy_with_suffix(path: &Path, suffix: &str) -> AppResult<PathBuf> {
+pub fn copy_with_suffix(path: &Path, suffix: &str) -> AppResult<PathBuf> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut trial = 0_u32;
     loop {
         let label = if trial == 0 {
-            format!("{FILE_NAME}.{suffix}-{timestamp}")
+            format!("{name}.{suffix}-{timestamp}")
         } else {
-            format!("{FILE_NAME}.{suffix}-{timestamp}-{trial}")
+            format!("{name}.{suffix}-{timestamp}-{trial}")
         };
         let candidate = path.with_file_name(label);
         if !candidate.exists() {
