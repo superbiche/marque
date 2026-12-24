@@ -3,8 +3,10 @@ import anchor from "markdown-it-anchor";
 import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import frontMatter from "markdown-it-front-matter";
+import { tex } from "@mdit/plugin-tex";
 import DOMPurify from "dompurify";
 import { resolveLocalImagePath } from "./images";
+import { renderTex } from "./math";
 
 export interface ParsedHeading {
   level: number;
@@ -35,6 +37,12 @@ md.use(anchor, {
     ariaHidden: true,
   }),
   slugify: slugifyHeading,
+  // The default, plus formulas: `## The $x$ value` keeps the slug `the-x-value`.
+  getTokensText: (tokens) =>
+    tokens
+      .filter((t) => ["text", "code_inline", "math_inline"].includes(t.type))
+      .map((t) => t.content)
+      .join(""),
 });
 // @types/markdown-it-footnote types the plugin against the CommonJS copy of
 // @types/markdown-it (14.2.0 ships ESM and CJS declaration trees that TS
@@ -51,6 +59,39 @@ md.use(taskLists, { enabled: true, label: false });
 md.use(frontMatter, () => {
   // intentionally empty — front matter is not rendered
 });
+
+// Math: `$…$` inline, `$$…$$` display.
+md.use(tex, { render: renderTex });
+
+// The plugin reads `$$…$$` as display math only when it starts a line; accept
+// it inside a paragraph too, as GitHub does. No space just inside the
+// delimiters, so prose such as "$$ or $$$" stays text.
+md.inline.ruler.before("math_inline_dollar", "math_inline_display", (state, silent) => {
+  const open = state.pos;
+  if (!state.src.startsWith("$$", open)) return false;
+  const close = state.src.indexOf("$$", open + 2);
+  if (close === -1 || close + 2 > state.posMax) return false;
+  const content = state.src.slice(open + 2, close);
+  if (!content || content !== content.trim() || content.startsWith("$") || content.endsWith("\\")) {
+    return false;
+  }
+  if (!silent) {
+    const token = state.push("math_inline", "math", 0);
+    token.markup = "$$";
+    token.content = content;
+  }
+  state.pos = close + 2;
+  return true;
+});
+
+md.renderer.rules.math_inline = (tokens, idx) =>
+  renderTex(tokens[idx].content, tokens[idx].markup === "$$");
+
+md.renderer.rules.math_block = (tokens, idx) => {
+  const token = tokens[idx];
+  const sourceMapAttr = token.map ? ` data-source-map="${token.map[0]},${token.map[1]}"` : "";
+  return `<div class="math-block"${sourceMapAttr}>${renderTex(token.content.trim(), true)}</div>\n`;
+};
 
 // Inject data-source-map attributes on block-level tokens so the copy handler
 // can map rendered DOM selections back to original source lines.
@@ -108,7 +149,7 @@ export interface RenderOptions {
   toAssetUrl?: (absolutePath: string) => string | null;
 }
 
-// Options of the render in progress, read by the DOMPurify hook below.
+// Options of the render in progress, read by the DOMPurify hooks below.
 // DOMPurify hooks are synchronous and the instance is shared, so a module
 // variable scoped to the sanitize() call is the simplest way to pass context.
 let activeRender: RenderOptions | null = null;
@@ -127,6 +168,16 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
   (node as Element).setAttribute("src", url);
   data.attrValue = url;
   data.forceKeepAttr = true;
+});
+
+// KaTeX output carries the TeX source in <semantics><annotation>. Allow the two
+// as MathML only: anywhere else they stay unknown tags, whose content is kept.
+// `annotation-xml`, the HTML integration point, stays forbidden.
+DOMPurify.addHook("uponSanitizeElement", (node, data) => {
+  if (!activeRender) return;
+  if (data.tagName !== "semantics" && data.tagName !== "annotation") return;
+  data.allowedTags[data.tagName] =
+    (node as Element).namespaceURI === "http://www.w3.org/1998/Math/MathML";
 });
 
 export function renderMarkdown(source: string, options: RenderOptions = {}): string {

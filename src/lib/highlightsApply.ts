@@ -13,13 +13,14 @@
  */
 
 import {
-  isInCodeBlock,
   mapInverse,
+  textRuns,
   type Highlight,
   type MappedBlock,
   type Resolution,
   type ResolvedHighlight,
 } from "@/lib/highlights";
+import { textWithFormulas } from "@/lib/math";
 
 export const HIGHLIGHT_CLASS = "marque-highlight";
 const ID_ATTR = "data-highlight-id";
@@ -67,25 +68,20 @@ function rawRangeOf(
 }
 
 /**
- * Walk the block's text nodes (excluding any inside <pre>) and gather the
- * text-node ranges covering characters [start, end) of the block's raw
- * text. One range per text node touched.
+ * The runs of the block (see `textRuns`) covering characters [start, end) of
+ * its raw text: a range of a text node, or a whole formula.
  */
 function textNodeRanges(
   block: HTMLElement,
   container: HTMLElement,
   start: number,
   end: number,
-): Array<{ node: Text; from: number; to: number }> {
-  const out: Array<{ node: Text; from: number; to: number }> = [];
-  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+): Array<{ node: Text | HTMLElement; from: number; to: number }> {
+  const out: Array<{ node: Text | HTMLElement; from: number; to: number }> = [];
   let offset = 0;
-  let current: Node | null;
-  while ((current = walker.nextNode())) {
-    const text = current as Text;
-    // Same <pre> exclusion as `blockText`, so the raw offsets line up.
-    if (isInCodeBlock(text, container)) continue;
-    const len = text.length;
+  // Same runs as `blockText`, so the raw offsets line up.
+  for (const run of textRuns(block, container)) {
+    const len = run.text.length;
     const nodeStart = offset;
     const nodeEnd = offset + len;
     offset = nodeEnd;
@@ -93,7 +89,7 @@ function textNodeRanges(
     if (nodeStart >= end) break;
     const from = Math.max(0, start - nodeStart);
     const to = Math.min(len, end - nodeStart);
-    if (from < to) out.push({ node: text, from, to });
+    if (from < to) out.push({ node: run.node, from, to });
   }
   return out;
 }
@@ -117,6 +113,19 @@ function wrapTextNodeRange(
   return span;
 }
 
+/** Wrap a whole formula in a span: it is highlighted entirely or not at all. */
+function wrapFormula(
+  formula: HTMLElement,
+  className: string,
+  attrs: Record<string, string>,
+): void {
+  const span = document.createElement("span");
+  span.className = className;
+  for (const [k, v] of Object.entries(attrs)) span.setAttribute(k, v);
+  formula.parentNode?.insertBefore(span, formula);
+  span.appendChild(formula);
+}
+
 /**
  * Apply one relocated highlight to the container. Returns true if applied,
  * false if the window could not be mapped onto the DOM.
@@ -134,10 +143,12 @@ export function applyResolvedHighlight(
   // Wrap from last to first so earlier offsets aren't invalidated by splits.
   for (let i = ranges.length - 1; i >= 0; i--) {
     const { node, from, to } = ranges[i];
-    wrapTextNodeRange(node, from, to, HIGHLIGHT_CLASS, {
+    const attrs = {
       [ID_ATTR]: h.highlight.id,
       [COLOUR_ATTR]: h.highlight.colour,
-    });
+    };
+    if (node instanceof Text) wrapTextNodeRange(node, from, to, HIGHLIGHT_CLASS, attrs);
+    else wrapFormula(node, HIGHLIGHT_CLASS, attrs);
   }
   return true;
 }
@@ -187,7 +198,7 @@ export function passageText(container: HTMLElement, id: string): string | null {
   );
   if (spans.length === 0) return null;
   return Array.from(spans)
-    .map((s) => s.textContent ?? "")
+    .map((s) => textWithFormulas(s))
     .join("");
 }
 

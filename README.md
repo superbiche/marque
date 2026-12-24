@@ -75,6 +75,7 @@ Rendering
 
 - **Syntax highlighting** — [Shiki](https://shiki.style) with VS Code themes, loaded on demand.
 - **Mermaid diagrams** — fenced `mermaid` blocks render as SVG, in both themes.
+- **Math** — `$…$` inline and `$$…$$` display math, rendered by [KaTeX](https://katex.org) with fonts bundled in the app. Copying a formula gives its TeX source.
 - **GFM** — tables, task lists, strikethrough, autolinks, footnotes; YAML front matter is stripped.
 - **Sanitized rendering** — all HTML goes through DOMPurify; safe to view untrusted markdown.
 - **Fast** — cold launch under two seconds with large folders registered; file watching is ignore-aware, non-recursive and capped per folder, so the UI never stalls on a rebuild. Native webview, no Electron.

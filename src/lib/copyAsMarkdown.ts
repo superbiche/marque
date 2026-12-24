@@ -6,8 +6,11 @@
  * Source lines are only as precise as a block, so they are used only when the
  * selection covers, in full, the blocks at both of its ends (everything in
  * between is then covered too). Any other selection is left to the browser,
- * which copies exactly what was selected.
+ * which copies exactly what was selected, unless it holds math formulas (see
+ * `handleCopyFormulas`).
  */
+
+import { enclosingFormula, isFormula, replaceFormulas } from "./math";
 
 /** Text the viewer adds to the document: not part of the source, never required in a selection. */
 const GENERATED = ".header-anchor, .footnote-backref, .copy-code-btn, style, script";
@@ -55,6 +58,14 @@ function contentLeaves(container: HTMLElement, range: Range): Leaf[] {
       return;
     }
     if (!(node instanceof Element)) return;
+
+    // A formula is taken as a whole: reaching into it from either side selects it.
+    if (isFormula(node)) {
+      if (node.contains(startContainer)) inside = true;
+      if (!generated) leaves.push({ node, selected: inside ? "fully" : "none" });
+      if (node.contains(endContainer)) inside = false;
+      return;
+    }
 
     const skip = generated || node.matches(GENERATED);
     if (!skip && node.matches(VOID_CONTENT)) {
@@ -141,6 +152,44 @@ export function getSourceRange(
 export function extractLines(source: string, start: number, end: number): string {
   const lines = source.split("\n");
   return lines.slice(start, end).join("\n");
+}
+
+/**
+ * The selected text with each formula as its TeX source, or null when the
+ * range holds no formula or leaves the container. A range that stops inside a
+ * formula takes all of it.
+ */
+export function textWithSelectedFormulas(range: Range, container: HTMLElement): string | null {
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
+    return null;
+  }
+  const whole = range.cloneRange();
+  const first = enclosingFormula(range.startContainer, container);
+  if (first) whole.setStartBefore(first);
+  const last = enclosingFormula(range.endContainer, container);
+  if (last) whole.setEndAfter(last);
+
+  const fragment = whole.cloneContents();
+  if (replaceFormulas(fragment) === 0) return null;
+  for (const element of Array.from(fragment.querySelectorAll(GENERATED))) element.remove();
+  return fragment.textContent;
+}
+
+/**
+ * Copy event handler for a selection the browser would otherwise copy itself:
+ * it would give each formula's hidden MathML and its glyphs one after the
+ * other. Returns true if handled, false to fall through.
+ */
+export function handleCopyFormulas(event: ClipboardEvent, container: HTMLElement): boolean {
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
+
+  const text = textWithSelectedFormulas(selection.getRangeAt(0), container);
+  if (text === null) return false;
+
+  event.preventDefault();
+  event.clipboardData?.setData("text/plain", text);
+  return true;
 }
 
 /**

@@ -4,7 +4,11 @@ import { highlightCode } from "@/lib/highlight";
 import { renderMermaidBlocks } from "@/lib/mermaid";
 import { createRenderCacheKey, renderCache } from "@/lib/renderCache";
 import { attachCopyButtons } from "@/components/CodeCopyOverlay";
-import { handleCopyAsMarkdown } from "@/lib/copyAsMarkdown";
+import {
+  handleCopyAsMarkdown,
+  handleCopyFormulas,
+  textWithSelectedFormulas,
+} from "@/lib/copyAsMarkdown";
 import { classifyLink } from "@/lib/links";
 import { useTheme } from "@/lib/theme";
 import { usePreferences } from "@/lib/preferences";
@@ -325,7 +329,7 @@ export const Viewer = React.memo(function Viewer({
     }
     pendingSelection.current = {
       anchor,
-      passage: sel.toString().trim(),
+      passage: (textWithSelectedFormulas(range, root as HTMLElement) ?? sel.toString()).trim(),
     };
     const rect = range.getBoundingClientRect();
     setPopover({ x: rect.left + rect.width / 2, y: rect.bottom });
@@ -629,13 +633,15 @@ export const Viewer = React.memo(function Viewer({
     onFragmentHandled?.();
   }, [fragment, html, onFragmentHandled, scrollToAnchor]);
 
-  // Intercept copy events to write original markdown source to clipboard.
+  // Intercept copy events to write original markdown source to clipboard, and
+  // the source of math formulas when the selection is copied as text.
   React.useEffect(() => {
     const root = ref.current;
-    if (!root || !copyAsMarkdown) return;
+    if (!root) return;
 
     const onCopy = (e: ClipboardEvent) => {
-      handleCopyAsMarkdown(e, root as HTMLElement, source);
+      if (copyAsMarkdown && handleCopyAsMarkdown(e, root as HTMLElement, source)) return;
+      handleCopyFormulas(e, root as HTMLElement);
     };
 
     root.addEventListener("copy", onCopy);
