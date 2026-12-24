@@ -24,6 +24,9 @@ Renamed project from `marky` to `marque`. New home at [superbiche/marque](https:
 - Windows: a palette search typed with `/` finds files in subfolders.
 - A file reloaded because it changed on disk keeps its place among the recent files.
 
+### Changed
+- Dependencies: DOMPurify 3.5.1, the direct copy and Mermaid's, and `cookie` 0.18.4 under Tauri, for GHSA-hrxw-jjj6-2g2j (high), GHSA-qm7q-q8h9-jg8q and GHSA-8wcq-xq25-7fhm (medium).
+
 ## [0.4.12] - 2026-11-12
 
 ### Changed
