@@ -50,6 +50,11 @@ pub fn verbatim(path: &Path) -> PathBuf {
     prefixed.map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
+/// Whether `path` is spelled the Windows way: on a drive or on a share.
+pub fn is_windows(path: &str) -> bool {
+    below_drive(path).is_some() || path.starts_with(r"\\")
+}
+
 /// What follows `C:\`, when `path` starts that way.
 fn below_drive(path: &str) -> Option<&str> {
     match path.as_bytes() {
@@ -127,5 +132,12 @@ mod tests {
         for path in ["/home/u/docs", r"\\.\pipe\x", "C:/Users/me/docs", "docs"] {
             assert_eq!(verbatim(Path::new(path)), PathBuf::from(path));
         }
+    }
+
+    #[test]
+    fn is_windows_reads_the_drive_or_share() {
+        assert!(is_windows(r"C:\docs"));
+        assert!(is_windows(r"\\server\share"));
+        assert!(!is_windows(r"/home/u/a\b.md"));
     }
 }

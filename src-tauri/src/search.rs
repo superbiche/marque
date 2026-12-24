@@ -1,4 +1,5 @@
 use crate::folder::IndexedFile;
+use crate::paths;
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher};
 use serde::Serialize;
@@ -37,9 +38,13 @@ pub fn search(
         .flat_map(|slice| slice.iter())
         .filter_map(|f| {
             let haystack = format!("{}/{}", f.folder_name, f.relative_path);
-            let mut buf = Vec::new();
-            let utf32 = nucleo::Utf32Str::new(&haystack, &mut buf);
-            pattern.score(utf32, &mut matcher).map(|score| SearchResult {
+            let mut score = score_of(&haystack, &pattern, &mut matcher);
+            // Windows spells nested files with `\`; a query typed with `/`
+            // finds them too. Elsewhere `\` is part of a file's name.
+            if paths::is_windows(&f.absolute_path) && f.relative_path.contains('\\') {
+                score = score.max(score_of(&haystack.replace('\\', "/"), &pattern, &mut matcher));
+            }
+            score.map(|score| SearchResult {
                 file: f.clone(),
                 score,
             })
@@ -49,6 +54,11 @@ pub fn search(
     scored.sort_by_key(|r| std::cmp::Reverse(r.score));
     scored.truncate(limit);
     scored
+}
+
+fn score_of(haystack: &str, pattern: &Pattern, matcher: &mut Matcher) -> Option<u32> {
+    let mut buf = Vec::new();
+    pattern.score(nucleo::Utf32Str::new(haystack, &mut buf), matcher)
 }
 
 #[cfg(test)]
@@ -104,6 +114,25 @@ mod tests {
         let files = vec![file("v", "alpha.md")];
         let r = search(&slices(files), "zzzzzz_no_match", 10);
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn a_slash_query_finds_nested_files_of_a_windows_folder() {
+        let windows = IndexedFile {
+            absolute_path: r"C:\vault\docs\guide\setup.md".into(),
+            ..file("vault", r"docs\guide\setup.md")
+        };
+        let files = slices(vec![windows]);
+        for query in ["docs/guide", "guide/setup", r"docs\guide", "vault/docs/setup"] {
+            assert_eq!(search(&files, query, 10).len(), 1, "{query}");
+        }
+        assert!(search(&files, "setup/docs", 10).is_empty());
+    }
+
+    #[test]
+    fn a_backslash_in_a_posix_file_name_is_not_a_separator() {
+        let files = slices(vec![file("v", r"a\b.md")]);
+        assert!(search(&files, "a/b", 10).is_empty());
     }
 
     #[test]
