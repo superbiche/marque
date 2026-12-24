@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { tauri, onFolderChanged, type AnnotatedFolder, type TreeNode } from "@/lib/tauri";
 import { usePreferences } from "@/lib/preferences";
+import { useExpandedDirs } from "@/lib/expandedDirs";
 import { sortTreeByModified } from "@/lib/fileTree";
 import { groupFolders, type FolderGroup } from "@/lib/folderGroups";
 import { Button } from "@/components/ui/button";
@@ -58,7 +59,7 @@ export const FolderSidebar = memo(function FolderSidebar({
   onCopyPath,
 }: Props) {
   const [trees, setTrees] = useState<Record<string, TreeNode>>({});
-  const [expandedDirs, setExpandedDirs] = useState<ReadonlySet<string>>(new Set());
+  const [expandedDirs, updateExpandedDirs] = useExpandedDirs();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
@@ -154,23 +155,23 @@ export const FolderSidebar = memo(function FolderSidebar({
   );
 
   const handleToggleDir = useCallback((absolutePath: string) => {
-    setExpandedDirs((previous) => {
+    updateExpandedDirs((previous) => {
       const next = new Set(previous);
       if (!next.delete(absolutePath)) next.add(absolutePath);
       return next;
     });
-  }, []);
+  }, [updateExpandedDirs]);
 
   const handleCollapseAll = useCallback((rootPath: string) => {
     const prefix = rootPath.endsWith("/") ? rootPath : `${rootPath}/`;
-    setExpandedDirs((previous) => {
+    updateExpandedDirs((previous) => {
       const next = new Set<string>();
       for (const path of previous) {
         if (path !== rootPath && !path.startsWith(prefix)) next.add(path);
       }
       return next.size === previous.size ? previous : next;
     });
-  }, []);
+  }, [updateExpandedDirs]);
 
   const handleAdd = async () => {
     const picked = await openDialog({ directory: true, multiple: false });

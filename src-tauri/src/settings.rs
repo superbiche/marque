@@ -49,6 +49,9 @@ pub struct Settings {
     /// Files pinned to the sidebar, in display order.
     #[serde(default)]
     pub pinned_files: Vec<String>,
+    /// Directories left expanded in the sidebar trees, as absolute paths.
+    #[serde(default)]
+    pub expanded_dirs: Vec<String>,
 }
 
 #[cfg(test)]
@@ -300,6 +303,20 @@ mod tests {
         assert_eq!(s.pinned_files, vec!["/tmp/b.md"]);
         s.unpin_file("/tmp/missing.md");
         assert_eq!(s.pinned_files, vec!["/tmp/b.md"]);
+    }
+
+    #[test]
+    fn expanded_dirs_round_trip_and_default_to_none() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE_NAME), r#"{"zoom":1.1}"#).unwrap();
+        let mut s = Settings::load_with_status(dir.path()).unwrap().settings;
+        assert!(s.expanded_dirs.is_empty());
+
+        s.expanded_dirs = vec!["/tmp/a/docs".into(), "/tmp/a/docs/guides".into()];
+        s.save(dir.path()).unwrap();
+
+        let loaded = Settings::load_with_status(dir.path()).unwrap().settings;
+        assert_eq!(loaded.expanded_dirs, s.expanded_dirs);
     }
 
     #[test]

@@ -32,6 +32,8 @@ export function highlightMatches(root: HTMLElement, query: string): SearchHandle
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as Element;
     if (el.tagName === "SCRIPT" || el.tagName === "STYLE") return;
+    // The hidden MathML copy of a formula: matches there would not be visible.
+    if (el.classList.contains("katex-mathml")) return;
     for (const child of Array.from(el.childNodes)) collect(child);
   };
   collect(root);

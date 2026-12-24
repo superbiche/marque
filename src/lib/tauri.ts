@@ -68,6 +68,8 @@ export const tauri = {
   listPinnedFiles: () => invoke<string[]>("list_pinned_files"),
   pinFile: (path: string) => invoke<string[]>("pin_file", { path }),
   unpinFile: (path: string) => invoke<string[]>("unpin_file", { path }),
+  getExpandedDirs: () => invoke<string[]>("get_expanded_dirs"),
+  setExpandedDirs: (dirs: string[]) => invoke<void>("set_expanded_dirs", { dirs }),
   saveTheme: (theme: string) => invoke<void>("save_theme", { theme }),
   savePreferences: (prefs: PreferencesPayload) =>
     invoke<void>("save_preferences", { prefs }),

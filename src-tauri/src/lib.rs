@@ -445,6 +445,8 @@ pub fn run() {
             commands::list_pinned_files,
             commands::pin_file,
             commands::unpin_file,
+            commands::get_expanded_dirs,
+            commands::set_expanded_dirs,
             commands::save_theme,
             commands::save_preferences,
             commands::load_preferences,

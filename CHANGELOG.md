@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Renamed project from `marky` to `marque`. New home at [superbiche/marque](https://github.com/superbiche/marque) (public since 2026-11). Upstream tracking with `GRVYDEV/marky` has ended.
 
+## [Unreleased]
+
+### Added
+- Math: `$…$` renders inline and `$$…$$` as display math, with KaTeX. Styles and fonts ship with the app, so nothing is fetched. A formula is copied, highlighted and exported as its TeX source; a highlight saved over a formula's text before it was rendered is still found. Prose such as "$5 and $10" or "$HOME" stays text.
+
+### Fixed
+- Copy as markdown: a selection that stops inside a block now copies exactly the selected text, also when it spans several blocks, instead of the whole source lines. A selection that covers its first and last block in full still copies markdown, and no longer drags in the rest of a list or table, or a following block that nothing is selected in (triple click).
+- Folder sidebar: directories left expanded are restored after a restart; they are kept in `settings.json`.
+
 ## [0.4.12] - 2026-11-12
 
 ### Changed

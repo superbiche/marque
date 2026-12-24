@@ -241,6 +241,10 @@ impl FolderRegistry {
         self.recents.lock().push(path);
     }
 
+    pub fn expanded_dirs(&self) -> Vec<String> {
+        self.inner.read().settings.expanded_dirs.clone()
+    }
+
     pub fn pinned_files(&self) -> Vec<String> {
         self.inner.read().settings.pinned_files.clone()
     }

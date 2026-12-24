@@ -24,8 +24,11 @@
  *   (d) otherwise → orphaned: kept and surfaced to the UI as orphaned
  *       (colour, note, original line range), never silently dropped.
  *
- * Code blocks (`<pre>`) are not highlightable.
+ * Code blocks (`<pre>`) are not highlightable. A math formula reads as its
+ * TeX source (`$…$`) and is highlighted as a whole.
  */
+
+import { enclosingFormula, formulaSource, isFormula, textWithFormulas } from "./math";
 
 export const HIGHLIGHT_COLOURS = ["yellow", "orange", "pink", "blue", "purple"] as const;
 export type HighlightColour = (typeof HIGHLIGHT_COLOURS)[number];
@@ -347,6 +350,11 @@ export function isInCodeBlock(node: Node, container: HTMLElement): boolean {
   return false;
 }
 
+/** A heading's text without its permalink mark. */
+function headingText(heading: Element): string {
+  return textWithFormulas(heading).trim().replace(/^#\s*/, "");
+}
+
 /** Nearest preceding heading text (h1..h6). Returns "" if none found. */
 export function findSectionHeading(block: HTMLElement, container: HTMLElement): string {
   let cursor: Element | null = block;
@@ -354,10 +362,10 @@ export function findSectionHeading(block: HTMLElement, container: HTMLElement): 
     let sibling: Element | null = cursor.previousElementSibling;
     while (sibling) {
       if (/^H[1-6]$/.test(sibling.tagName)) {
-        return (sibling.textContent || "").trim().replace(/^#\s*/, "");
+        return headingText(sibling);
       }
       const heading = sibling.querySelector("h1, h2, h3, h4, h5, h6");
-      if (heading) return (heading.textContent || "").trim().replace(/^#\s*/, "");
+      if (heading) return headingText(heading);
       sibling = sibling.previousElementSibling;
     }
     cursor = cursor.parentElement;
@@ -365,19 +373,37 @@ export function findSectionHeading(block: HTMLElement, container: HTMLElement): 
   return "";
 }
 
+/** One run of a block's text: a text node, or a whole formula read as its TeX source. */
+export interface TextRun {
+  node: Text | HTMLElement;
+  text: string;
+}
+
 /**
- * Block text in document order, excluding descendants inside `<pre>` (code
- * is not highlightable and must not participate in anchoring or relocation).
+ * The runs of a block in document order, excluding descendants inside `<pre>`
+ * (code is not highlightable and must not participate in anchoring or
+ * relocation).
  */
+export function textRuns(block: HTMLElement, container: HTMLElement): TextRun[] {
+  const runs: TextRun[] = [];
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      runs.push({ node: node as Text, text: (node as Text).data });
+    } else if (isFormula(node)) {
+      runs.push({ node, text: formulaSource(node) });
+    } else if (node instanceof Element && node.tagName !== "PRE") {
+      for (const child of Array.from(node.childNodes)) walk(child);
+    }
+  };
+  if (!isInCodeBlock(block, container)) walk(block);
+  return runs;
+}
+
+/** Block text: the concatenation of its runs. */
 export function blockText(block: HTMLElement, container: HTMLElement): string {
-  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-  let out = "";
-  let node: Node | null;
-  while ((node = walker.nextNode())) {
-    if (isInCodeBlock(node, container)) continue;
-    out += (node as Text).data;
-  }
-  return out;
+  return textRuns(block, container)
+    .map((run) => run.text)
+    .join("");
 }
 
 // ---------------------------------------------------------------------------
@@ -587,7 +613,9 @@ export function mapInverse(map: TextMap, normIndex: number): number {
 
 /**
  * Raw (un-collapsed) offset of a point (node, offset) inside the block,
- * counting only non-`<pre>` text (the same text `blockText` concatenates).
+ * counting the text `blockText` concatenates. A formula cannot be split: a
+ * point inside one is the formula's `edge`, its start for the start of a
+ * selection and its end for the end of one.
  *
  * Text-node points resolve by identity in walker order (no point comparison
  * at all). Element points sit on a child boundary; they are expressed as the
@@ -603,29 +631,31 @@ function rawOffsetOf(
   container: HTMLElement,
   pointNode: Node,
   pointOffset: number,
+  edge: "start" | "end",
 ): number {
-  const textNodes: Text[] = [];
-  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-  let node: Node | null;
-  while ((node = walker.nextNode())) {
-    if (isInCodeBlock(node, container)) continue;
-    textNodes.push(node as Text);
-  }
+  const runs = textRuns(block, container);
 
-  // Starting offset of each non-<pre> text node in the concatenated raw text;
-  // a map keeps the lookups below O(1).
-  const startOffset = new Map<Text, number>();
+  // Starting offset of each run in the concatenated raw text; a map keeps the
+  // lookups below O(1).
+  const startOffset = new Map<Node, number>();
   let acc = 0;
-  for (const t of textNodes) {
-    startOffset.set(t, acc);
-    acc += t.length;
+  for (const run of runs) {
+    startOffset.set(run.node, acc);
+    acc += run.text.length;
   }
   const total = acc;
-  const offsetOf = (t: Text): number => startOffset.get(t) ?? total;
+  const offsetOf = (node: Node): number => startOffset.get(node) ?? total;
+  const lengthOf = (i: number): number => runs[i].text.length;
+
+  const formula = enclosingFormula(pointNode, container);
+  if (formula) {
+    const i = runs.findIndex((run) => run.node === formula);
+    if (i === -1) return total;
+    return offsetOf(formula) + (edge === "start" ? 0 : lengthOf(i));
+  }
 
   if (pointNode.nodeType === Node.TEXT_NODE) {
-    const t = pointNode as Text;
-    const s = startOffset.get(t);
+    const s = startOffset.get(pointNode);
     return s === undefined ? total : s + pointOffset;
   }
 
@@ -641,29 +671,18 @@ function rawOffsetOf(
     pointOffset < children.length && children[pointOffset]
       ? (children[pointOffset] as Node)
       : null;
-  const contains = (t: Text, n: Node): boolean =>
-    n.nodeType === Node.TEXT_NODE ? t === n : n.contains(t);
+  const contains = (run: TextRun, n: Node): boolean => run.node === n || n.contains(run.node);
 
-  // Express the boundary as the END of the nearest preceding text node.
+  // Express the boundary as the END of the nearest preceding run.
   if (prevChild) {
-    if (prevChild.nodeType === Node.TEXT_NODE) {
-      return offsetOf(prevChild as Text) + (prevChild as Text).length;
-    }
-    for (let i = textNodes.length - 1; i >= 0; i--) {
-      if (contains(textNodes[i], prevChild)) {
-        return offsetOf(textNodes[i]) + textNodes[i].length;
-      }
+    for (let i = runs.length - 1; i >= 0; i--) {
+      if (contains(runs[i], prevChild)) return offsetOf(runs[i].node) + lengthOf(i);
     }
   }
-  // Otherwise express it as the START of the nearest following text node.
+  // Otherwise express it as the START of the nearest following run.
   if (nextChild) {
-    if (nextChild.nodeType === Node.TEXT_NODE) {
-      return offsetOf(nextChild as Text);
-    }
-    for (let i = 0; i < textNodes.length; i++) {
-      if (contains(textNodes[i], nextChild)) {
-        return offsetOf(textNodes[i]);
-      }
+    for (let i = 0; i < runs.length; i++) {
+      if (contains(runs[i], nextChild)) return offsetOf(runs[i].node);
     }
   }
   // No text on either side of the boundary (e.g. between two images): a
@@ -705,8 +724,10 @@ export function anchorFromSelection(
   const raw = blockText(block.element, container);
   const map = buildTextMap(raw);
   if (!map.mappable) return null; // unmappable block: never a wrong range
-  const start = rawOffsetOf(block.element, container, range.startContainer, range.startOffset);
-  const end = rawOffsetOf(block.element, container, range.endContainer, range.endOffset);
+  const start = rawOffsetOf(
+    block.element, container, range.startContainer, range.startOffset, "start",
+  );
+  const end = rawOffsetOf(block.element, container, range.endContainer, range.endOffset, "end");
   if (start >= end) return null;
 
   const startOffset = mapForward(map, start);
@@ -1034,7 +1055,7 @@ export function sectionHeadingForRange(
     if (!Number.isFinite(end)) continue;
     if (end <= startLine && end > bestEnd) {
       bestEnd = end;
-      best = (el.textContent || "").trim().replace(/^#\s*/, "");
+      best = headingText(el);
     }
   }
   void endLine;

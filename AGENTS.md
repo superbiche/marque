@@ -19,7 +19,8 @@ Live project state is NOT in this file; open work is tracked in Fibery.
 - **Shiki** — syntax highlighting (not highlight.js, not Prism)
 - **shadcn/ui** — UI component primitives (Radix-based, copied into `src/components/ui/`)
 - **Tailwind CSS** — styling
-- **mermaid** for diagrams (it bundles KaTeX for its own labels; markdown math is not rendered yet)
+- **mermaid** for diagrams
+- **KaTeX** via `@mdit/plugin-tex` for `$…$` / `$$…$$` math; keep `katex` on the version range mermaid depends on, so the app ships one copy. Code that reads document text goes through `src/lib/math.ts` (a formula is one unit standing for its TeX source)
 - **nucleo** (Rust) — fuzzy matcher for Cmd+K file search
 - **cmdk** via shadcn `<Command />` — command palette UI
 - **notify** (Rust) — file watching per folder
