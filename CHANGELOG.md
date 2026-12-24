@@ -19,6 +19,7 @@ Renamed project from `marky` to `marque`. New home at [superbiche/marque](https:
 - Folder sidebar: directories left expanded are restored after a restart; they are kept in `settings.json`.
 - Windows: tabs, pinned files and search results show the file's name instead of the full path; "Collapse all" closes the subfolders too; relative links and local images in a document now resolve. A link or image that names a server share is not followed.
 - Linux: opening a file from a folder workspace, or anything else that read the folder, no longer set off an endless cycle of tree rebuilds and reloads, a few per second, each rewriting `settings.json`.
+- With Marque already running, `marque notes.md` opens the `notes.md` of the folder it is run from; a relative path was read from the folder the app had been started in.
 
 ## [0.4.12] - 2026-11-12
 

@@ -14,7 +14,7 @@ use commands::InitialTargetState;
 use parking_lot::Mutex;
 use registry::{FolderRegistry, SharedRegistry};
 use settings::{settings_dir, Settings};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::Manager;
 use watcher::{hydrate_folder, hydrate_folders, OpenFileWatcher, SharedWatchers, Watchers};
@@ -283,8 +283,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            handle_target(app, cli::resolve(&argv));
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            handle_target(app, cli::resolve_from(&argv, Path::new(&cwd)));
         }))
         // Route native menu item clicks. Dormant on Linux/Windows: no menu is
         // installed there, so no menu event can ever arrive.
