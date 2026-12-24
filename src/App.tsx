@@ -165,7 +165,7 @@ function AppShell() {
       for (const tab of Object.values(tabsRef.current)) {
         if (tab.filePath && paths.includes(tab.filePath)) {
           try {
-            const text = await tauri.readFile(tab.filePath);
+            const text = await tauri.reloadFile(tab.filePath);
             dispatch({ type: "UPDATE_TAB_SOURCE", tabId: tab.id, source: text });
           } catch {
             // File may have been deleted; ignore

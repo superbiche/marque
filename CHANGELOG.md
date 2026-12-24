@@ -22,6 +22,7 @@ Renamed project from `marky` to `marque`. New home at [superbiche/marque](https:
 - With Marque already running, `marque notes.md` opens the `notes.md` of the folder it is run from; a relative path was read from the folder the app had been started in.
 - Windows: a file is now spelled `C:\…` however it is opened, so the command line or a folder workspace and the file dialog share one tab, with its highlights and pin. Paths stored as `\\?\C:\…` are converted at the first start; `settings.json` and `highlights.json` are first copied to `*.pre-plain-paths-<time>`.
 - Windows: a palette search typed with `/` finds files in subfolders.
+- A file reloaded because it changed on disk keeps its place among the recent files.
 
 ## [0.4.12] - 2026-11-12
 

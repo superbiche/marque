@@ -13,7 +13,9 @@ const backend = vi.hoisted(() => {
     files: {} as Record<string, string>,
     /** Every list sent by `setWatchedFiles`, in order. */
     watched: [] as string[][],
-    reads: 0,
+    /** The files opened (`readFile`) and re-read (`reloadFile`), in order. */
+    opened: [] as string[],
+    reloaded: [] as string[],
     fileChanged: (_paths: string[]) => {},
   };
 });
@@ -24,7 +26,11 @@ vi.mock("@/lib/tauri", () => {
     tauri: {
       getInitialTarget: async () => backend.target,
       readFile: async (path: string) => {
-        backend.reads += 1;
+        backend.opened.push(path);
+        return backend.files[path];
+      },
+      reloadFile: async (path: string) => {
+        backend.reloaded.push(path);
         return backend.files[path];
       },
       setWatchedFiles: async (paths: string[]) => {
@@ -87,7 +93,8 @@ const closeButtons = () =>
 
 beforeEach(() => {
   backend.watched = [];
-  backend.reads = 0;
+  backend.opened = [];
+  backend.reloaded = [];
   localStorage.clear();
 });
 
@@ -113,6 +120,21 @@ describe("live reload of a file opened on its own", () => {
     // The welcome tab comes first, the file's tab second.
     await act(async () => closeButtons()[1].click());
     expect(backend.watched.at(-1)).toEqual([]);
+  });
+
+  // Opening a file moves it to the top of the recent files; a reload must not.
+  it("reloads a background tab without opening its file again", async () => {
+    const other = "/home/u/notes/other.md";
+    await start(path, "# Draft\n\n[then](other.md)");
+    backend.files[other] = "# Other";
+    await act(async () => document.querySelector<HTMLAnchorElement>('a[href="other.md"]')!.click());
+    await shows("Other");
+
+    backend.files[path] = "# Final";
+    await act(async () => backend.fileChanged([path]));
+
+    expect(backend.reloaded).toEqual([path]);
+    expect(backend.opened).toEqual([path, other]);
   });
 });
 

@@ -448,6 +448,7 @@ pub fn run() {
             commands::get_initial_target,
             commands::set_initial_target,
             commands::read_file,
+            commands::reload_file,
             commands::set_watched_files,
             commands::list_folders,
             commands::list_folders_grouped,
