@@ -202,6 +202,20 @@ pub fn unpin_file(path: String, registry: State<'_, SharedRegistry>) -> AppResul
 }
 
 #[tauri::command]
+pub fn get_expanded_dirs(registry: State<'_, SharedRegistry>) -> Vec<String> {
+    registry.expanded_dirs()
+}
+
+/// Replace the list of directories left expanded in the sidebar.
+#[tauri::command]
+pub fn set_expanded_dirs(
+    dirs: Vec<String>,
+    registry: State<'_, SharedRegistry>,
+) -> AppResult<()> {
+    registry.save_with(&settings_dir(), |s| s.expanded_dirs = dirs)
+}
+
+#[tauri::command]
 pub fn save_theme(theme: String, registry: State<'_, SharedRegistry>) -> AppResult<()> {
     registry.save_with(&settings_dir(), |s| s.theme = Some(theme))
 }
