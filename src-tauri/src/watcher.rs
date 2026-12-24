@@ -4,7 +4,8 @@ use crate::settings::Folder;
 use ignore::gitignore::GitignoreBuilder;
 use notify_debouncer_full::{
     new_debouncer,
-    notify::RecursiveMode,
+    notify::event::{AccessKind, AccessMode},
+    notify::{EventKind, RecursiveMode},
     DebounceEventResult,
     DebouncedEvent,
     Debouncer,
@@ -88,12 +89,7 @@ pub fn watch_folder(
 
 impl WatcherInner {
     fn handle_events(&self, events: Vec<DebouncedEvent>) {
-        let relevant_paths: Vec<&Path> = events
-            .iter()
-            .flat_map(|event| event.paths.iter())
-            .filter(|path| !event_path_is_ignored(&self.root, path))
-            .map(PathBuf::as_path)
-            .collect();
+        let relevant_paths = folder_event_paths(&self.root, &events);
         if relevant_paths.is_empty() {
             return;
         }
@@ -290,6 +286,27 @@ fn watch_set_diff(
     (to_remove, to_add)
 }
 
+/// Whether an event can mean that content changed. Linux also reports every
+/// open of a watched file or directory, marque's own reads included: reacting
+/// to those makes each reload and tree walk trigger the next one, without end.
+fn changes_content(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(access) => matches!(access, AccessKind::Close(AccessMode::Write)),
+        _ => true,
+    }
+}
+
+/// The paths of a batch of events that the folder watcher reacts to.
+fn folder_event_paths<'a>(root: &Path, events: &'a [DebouncedEvent]) -> Vec<&'a Path> {
+    events
+        .iter()
+        .filter(|event| changes_content(&event.kind))
+        .flat_map(|event| event.paths.iter())
+        .filter(|path| !event_path_is_ignored(root, path))
+        .map(PathBuf::as_path)
+        .collect()
+}
+
 fn event_path_is_ignored(root: &Path, path: &Path) -> bool {
     if is_ignore_control_file(path) {
         return false;
@@ -400,6 +417,43 @@ mod tests {
         assert!(event_path_is_ignored(dir.path(), &dir.path().join("generated/output.md")));
         assert!(!event_path_is_ignored(dir.path(), &dir.path().join("docs/readme.md")));
         assert!(!event_path_is_ignored(dir.path(), &dir.path().join(".gitignore")));
+    }
+
+    #[test]
+    fn reading_or_walking_a_folder_is_not_a_change_to_it() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().canonicalize().unwrap().join("docs");
+        fs::create_dir(&docs).unwrap();
+        let file = docs.join("a.md");
+        fs::write(&file, "one").unwrap();
+        let root = docs.parent().unwrap().to_path_buf();
+
+        let (sender, batches) = std::sync::mpsc::channel();
+        let mut debouncer = new_debouncer(
+            Duration::from_millis(200),
+            None,
+            move |result: DebounceEventResult| {
+                if let Ok(events) = result {
+                    let _ = sender.send(events);
+                }
+            },
+        )
+        .unwrap();
+        debouncer.watch(&root, RecursiveMode::NonRecursive).unwrap();
+        debouncer.watch(&docs, RecursiveMode::NonRecursive).unwrap();
+        // macOS may still report the files written just before the watch.
+        while batches.recv_timeout(Duration::from_millis(700)).is_ok() {}
+
+        // What a reload of the open document and a tree rebuild do.
+        fs::read(&file).unwrap();
+        crate::folder::build_tree(&root).unwrap();
+        while let Ok(events) = batches.recv_timeout(Duration::from_secs(1)) {
+            assert_eq!(folder_event_paths(&root, &events), Vec::<&Path>::new());
+        }
+
+        fs::write(&file, "two").unwrap();
+        let events = batches.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(folder_event_paths(&root, &events).contains(&file.as_path()));
     }
 
     #[test]
