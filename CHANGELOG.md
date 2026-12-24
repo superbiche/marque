@@ -11,6 +11,7 @@ Renamed project from `marky` to `marque`. New home at [superbiche/marque](https:
 ## [Unreleased]
 
 ### Added
+- Live reload for any open file: a file opened on its own (command line, ⌘O, drag and drop, link), or one in a hidden or ignored directory of a folder workspace, now reloads when it changes on disk.
 - Math: `$…$` renders inline and `$$…$$` as display math, with KaTeX. Styles and fonts ship with the app, so nothing is fetched. A formula is copied, highlighted and exported as its TeX source; a highlight saved over a formula's text before it was rendered is still found. Prose such as "$5 and $10" or "$HOME" stays text.
 
 ### Fixed

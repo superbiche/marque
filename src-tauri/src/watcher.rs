@@ -4,7 +4,7 @@ use crate::settings::Folder;
 use ignore::gitignore::GitignoreBuilder;
 use notify_debouncer_full::{
     new_debouncer,
-    notify::event::{AccessKind, AccessMode},
+    notify::event::{AccessKind, AccessMode, ModifyKind},
     notify::{EventKind, RecursiveMode},
     DebounceEventResult,
     DebouncedEvent,
@@ -375,10 +375,197 @@ impl Watchers {
 
 pub type SharedWatchers = Arc<Watchers>;
 
+/// Watches the documents open in tabs, so that they reload whether or not a
+/// folder watcher covers them: files opened on their own, and files that a
+/// folder leaves unwatched (hidden or ignored directories, the watch limit).
+///
+/// It watches the directory of each file, not the file: editors and agents
+/// often save by renaming a new file over the old one.
+pub struct OpenFileWatcher {
+    inner: Arc<OpenFiles>,
+}
+
+struct OpenFiles {
+    report: Box<dyn Fn(Vec<String>) + Send + Sync>,
+    state: parking_lot::Mutex<OpenFileState>,
+}
+
+struct OpenFileState {
+    debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    /// Each open path, as the frontend spells it, with the paths under which
+    /// a change to it is reported.
+    files: HashMap<String, Vec<PathBuf>>,
+    directories: HashSet<PathBuf>,
+}
+
+impl OpenFileWatcher {
+    /// `report` receives open paths that changed, spelled as they were given.
+    pub fn new(report: impl Fn(Vec<String>) + Send + Sync + 'static) -> anyhow::Result<Self> {
+        let weak_slot = Arc::new(parking_lot::Mutex::new(Weak::<OpenFiles>::new()));
+        let callback_slot = Arc::clone(&weak_slot);
+        let debouncer = new_debouncer(
+            Duration::from_millis(200),
+            None,
+            move |result: DebounceEventResult| {
+                if let Ok(events) = result {
+                    if let Some(inner) = callback_slot.lock().upgrade() {
+                        inner.handle_events(events);
+                    }
+                }
+            },
+        )?;
+        let inner = Arc::new(OpenFiles {
+            report: Box::new(report),
+            state: parking_lot::Mutex::new(OpenFileState {
+                debouncer,
+                files: HashMap::new(),
+                directories: HashSet::new(),
+            }),
+        });
+        *weak_slot.lock() = Arc::downgrade(&inner);
+        Ok(Self { inner })
+    }
+
+    /// Watch exactly `paths`. A newly watched file is reported once, so that
+    /// an edit made between its first read and the watch is not lost.
+    pub fn set(&self, paths: Vec<String>) {
+        let added: Vec<String> = {
+            let mut state = self.inner.state.lock();
+            let added = paths
+                .iter()
+                .filter(|path| !state.files.contains_key(*path))
+                .cloned()
+                .collect();
+            state.files = paths.into_iter().map(|path| (path, Vec::new())).collect();
+            state.resync();
+            added
+        };
+        self.inner.report_existing(added);
+    }
+}
+
+impl OpenFiles {
+    fn handle_events(&self, events: Vec<DebouncedEvent>) {
+        let mut state = self.state.lock();
+        let mut changed = HashSet::new();
+        for event in events.iter().filter(|event| changes_content(&event.kind)) {
+            // An entry that appeared, left or was renamed: it may be one of
+            // the directories above an open file.
+            let moved = matches!(
+                event.kind,
+                EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+            );
+            let structural = moved || matches!(event.kind, EventKind::Create(_));
+            for path in &event.paths {
+                // The OS watch follows the old directory, not its path: drop
+                // it, `resync` watches whatever is at the path now.
+                if moved && state.directories.remove(path) {
+                    let _ = state.debouncer.unwatch(path);
+                }
+                for (file, locations) in &state.files {
+                    if locations.iter().any(|location| {
+                        location == path || (structural && location.starts_with(path))
+                    }) {
+                        changed.insert(file.clone());
+                    }
+                }
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        // A directory may have come back, or a symlink may point elsewhere.
+        state.resync();
+        drop(state);
+        self.report_existing(changed.into_iter().collect());
+    }
+
+    fn report_existing(&self, mut paths: Vec<String>) {
+        paths.retain(|path| Path::new(path).is_file());
+        paths.sort();
+        if !paths.is_empty() {
+            (self.report)(paths);
+        }
+    }
+}
+
+impl OpenFileState {
+    /// Bring the OS watches in line with the open files.
+    fn resync(&mut self) {
+        for (path, locations) in &mut self.files {
+            *locations = change_locations(Path::new(path));
+        }
+        let desired: HashSet<PathBuf> = self
+            .files
+            .values()
+            .flatten()
+            .filter_map(|location| directory_to_watch(location))
+            .collect();
+        let (to_remove, to_add) = watch_set_diff(&self.directories, &desired);
+        for directory in to_remove {
+            // Best-effort: a deleted directory has left the OS watch set.
+            let _ = self.debouncer.unwatch(&directory);
+            self.directories.remove(&directory);
+        }
+        for directory in to_add {
+            match self.debouncer.watch(&directory, RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    self.directories.insert(directory);
+                }
+                Err(error) => eprintln!(
+                    "marque: failed to watch {}: {error}",
+                    directory.display()
+                ),
+            }
+        }
+    }
+}
+
+/// Where a change to the open file `path` shows up, spelled the way events
+/// spell it: the path itself and, when it is a symlink, its target.
+fn change_locations(path: &Path) -> Vec<PathBuf> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let direct = real_path(parent).join(name);
+    let target = std::fs::canonicalize(path).ok().or_else(|| {
+        // A link whose target is gone for now still names where to look.
+        std::fs::read_link(path)
+            .ok()
+            .map(|link| real_path(&parent.join(link)))
+    });
+    let target = target.filter(|target| *target != direct);
+    std::iter::once(direct).chain(target).collect()
+}
+
+/// `path` with symlinks resolved as far as it exists.
+fn real_path(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real_path(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The directory whose watch reports changes to `location`: its parent or,
+/// while that is missing, the nearest directory that would see it come back
+/// (never the filesystem root in that case).
+fn directory_to_watch(location: &Path) -> Option<PathBuf> {
+    let parent = location.parent()?;
+    parent
+        .ancestors()
+        .find(|directory| directory.is_dir())
+        .filter(|directory| *directory == parent || directory.parent().is_some())
+        .map(Path::to_path_buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::mpsc::{channel, Receiver};
     use tempfile::tempdir;
 
     #[test]
@@ -454,6 +641,158 @@ mod tests {
         fs::write(&file, "two").unwrap();
         let events = batches.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(folder_event_paths(&root, &events).contains(&file.as_path()));
+    }
+
+    /// Generous: filesystem events are slow on loaded CI runners.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn open_file_watcher() -> (OpenFileWatcher, Receiver<Vec<String>>) {
+        let (sender, reports) = channel();
+        let watcher = OpenFileWatcher::new(move |paths| {
+            let _ = sender.send(paths);
+        })
+        .unwrap();
+        (watcher, reports)
+    }
+
+    /// Drop the reports still on their way (the debounce is 200 ms).
+    fn settle(reports: &Receiver<Vec<String>>) {
+        while reports.recv_timeout(Duration::from_millis(700)).is_ok() {}
+    }
+
+    fn assert_quiet(reports: &Receiver<Vec<String>>) {
+        assert!(reports.recv_timeout(Duration::from_secs(1)).is_err());
+    }
+
+    fn string(path: &Path) -> String {
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn open_file_is_reported_on_an_external_edit() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+
+        watcher.set(vec![string(&file)]);
+        // Once at the start: the file may have changed since it was read.
+        assert_eq!(reports.try_recv().unwrap(), vec![string(&file)]);
+        settle(&reports);
+        watcher.set(vec![string(&file)]);
+        assert_quiet(&reports);
+
+        fs::write(&file, "two").unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&file)]);
+    }
+
+    #[test]
+    fn open_file_stays_watched_after_an_atomic_save() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        settle(&reports);
+
+        for text in ["two", "three"] {
+            let temporary = dir.path().join(".plan.md.swp");
+            fs::write(&temporary, text).unwrap();
+            fs::rename(&temporary, &file).unwrap();
+            assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&file)]);
+            settle(&reports);
+        }
+    }
+
+    #[test]
+    fn reading_an_open_file_or_editing_its_neighbour_reports_nothing() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        settle(&reports);
+
+        fs::read(&file).unwrap();
+        fs::write(dir.path().join("other.md"), "x").unwrap();
+        assert_quiet(&reports);
+    }
+
+    #[test]
+    fn closing_a_file_drops_its_watch() {
+        let first = tempdir().unwrap();
+        let second = tempdir().unwrap();
+        let closed = first.path().join("closed.md");
+        let kept = second.path().join("kept.md");
+        fs::write(&closed, "one").unwrap();
+        fs::write(&kept, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&closed), string(&kept)]);
+        settle(&reports);
+
+        watcher.set(vec![string(&kept)]);
+        assert_eq!(
+            watcher.inner.state.lock().directories,
+            HashSet::from([second.path().canonicalize().unwrap()])
+        );
+        fs::write(&closed, "two").unwrap();
+        assert_quiet(&reports);
+        fs::write(&kept, "two").unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&kept)]);
+
+        watcher.set(Vec::new());
+        assert!(watcher.inner.state.lock().directories.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_file_is_reported_under_the_path_that_was_opened() {
+        let target_dir = tempdir().unwrap();
+        let link_dir = tempdir().unwrap();
+        let target = target_dir.path().join("plan.md");
+        let link = link_dir.path().join("current.md");
+        fs::write(&target, "one").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&link)]);
+        settle(&reports);
+
+        fs::write(&target, "two").unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&link)]);
+    }
+
+    /// An inotify watch stays with its directory, not with the path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_file_is_watched_again_after_its_directory_is_replaced() {
+        let dir = tempdir().unwrap();
+        let plans = dir.path().join("docs/plans");
+        fs::create_dir_all(&plans).unwrap();
+        let file = plans.join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        settle(&reports);
+        let assert_edit_reported = |text: &str| {
+            fs::write(&file, text).unwrap();
+            assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&file)]);
+            settle(&reports);
+        };
+
+        // Renamed away, with a new one in its place at once.
+        fs::rename(&plans, dir.path().join("docs/old")).unwrap();
+        fs::create_dir(&plans).unwrap();
+        fs::write(&file, "two").unwrap();
+        settle(&reports);
+        assert_edit_reported("three");
+
+        // Removed, and back only later.
+        fs::remove_dir_all(dir.path().join("docs")).unwrap();
+        settle(&reports);
+        fs::create_dir_all(&plans).unwrap();
+        settle(&reports);
+        assert_edit_reported("four");
+        assert_edit_reported("five");
     }
 
     #[test]

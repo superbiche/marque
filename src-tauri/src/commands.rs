@@ -5,7 +5,7 @@ use crate::highlights::{Highlight, HighlightsFile, MAX_HIGHLIGHTS_PER_FILE, MAX_
 use crate::registry::SharedRegistry;
 use crate::search::{search, SearchResult};
 use crate::settings::{settings_dir, Folder, SettingsLoadStatus};
-use crate::watcher::{hydrate_folder, SharedWatchers};
+use crate::watcher::{hydrate_folder, OpenFileWatcher, SharedWatchers};
 use anyhow::Context as _;
 use parking_lot::Mutex;
 use std::path::PathBuf;
@@ -67,6 +67,15 @@ pub fn read_file(
     registry.push_recent(path);
     Arc::clone(&*registry).persist_async(settings_dir());
     Ok(contents)
+}
+
+/// Watch exactly these documents, the ones open in tabs, for live reload.
+/// Not `async`: calls must be applied in the order the tabs changed.
+#[tauri::command]
+pub fn set_watched_files(app: AppHandle, paths: Vec<String>) {
+    if let Some(watcher) = app.try_state::<OpenFileWatcher>() {
+        watcher.set(paths);
+    }
 }
 
 #[tauri::command]

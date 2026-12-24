@@ -17,7 +17,7 @@ use settings::{settings_dir, Settings};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::Manager;
-use watcher::{hydrate_folder, hydrate_folders, SharedWatchers, Watchers};
+use watcher::{hydrate_folder, hydrate_folders, OpenFileWatcher, SharedWatchers, Watchers};
 
 /// Event asking the frontend to flush pending highlights saves before the
 /// window is destroyed; the frontend answers with the `confirm_close`
@@ -417,6 +417,18 @@ pub fn run() {
             app.manage(Arc::clone(&watchers));
             hydrate_folders(app.handle().clone(), registry, watchers);
 
+            // Without it the app still opens documents; only folder
+            // workspaces reload them then.
+            let handle = app.handle().clone();
+            match OpenFileWatcher::new(move |paths| {
+                let _ = tauri::Emitter::emit(&handle, "file://changed", &paths);
+            }) {
+                Ok(open_files) => {
+                    app.manage(open_files);
+                }
+                Err(error) => eprintln!("marque: failed to watch open files: {error}"),
+            }
+
             // Replace Tauri's default macOS menu bar with marque's own menu.
             // On other platforms no menu is installed and every shortcut is
             // handled by the webview keydown handler.
@@ -434,6 +446,7 @@ pub fn run() {
             commands::get_initial_target,
             commands::set_initial_target,
             commands::read_file,
+            commands::set_watched_files,
             commands::list_folders,
             commands::list_folders_grouped,
             commands::add_folder,

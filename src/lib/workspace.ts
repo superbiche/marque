@@ -144,7 +144,8 @@ export function reduce(state: WorkspaceState, action: Action): WorkspaceState {
 
     case "UPDATE_TAB_SOURCE": {
       const t = state.tabs[action.tabId];
-      if (!t) return state;
+      // A change can be reported twice (folder watcher and open-file watcher).
+      if (!t || t.source === action.source) return state;
       return {
         ...state,
         tabs: { ...state.tabs, [action.tabId]: { ...t, source: action.source } },

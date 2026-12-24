@@ -33,6 +33,7 @@ import {
   type TabState,
 } from "@/lib/workspace";
 import { cn } from "@/lib/utils";
+import { useWatchedFiles } from "@/lib/watchedFiles";
 import { createPrintGuard, type PrintGuard } from "@/lib/printGuard";
 
 const WELCOME = `# Welcome to Marque
@@ -157,6 +158,7 @@ function AppShell() {
   }, [refreshFolders]);
 
   // Re-read open files when they change on disk.
+  useWatchedFiles(state.tabs);
   useEffect(() => {
     const off = onFileChanged(async (paths) => {
       for (const tab of Object.values(tabsRef.current)) {

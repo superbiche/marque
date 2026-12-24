@@ -55,6 +55,8 @@ export const tauri = {
   getInitialTarget: () => invoke<InitialTarget>("get_initial_target"),
   setInitialTarget: (target: InitialTarget) => invoke<void>("set_initial_target", { target }),
   readFile: (path: string) => invoke<string>("read_file", { path }),
+  /** The files open in tabs; the backend reports their changes (`onFileChanged`). */
+  setWatchedFiles: (paths: string[]) => invoke<void>("set_watched_files", { paths }),
   listFolders: () => invoke<Folder[]>("list_folders"),
   listFoldersGrouped: () => invoke<AnnotatedFolder[]>("list_folders_grouped"),
   addFolder: (path: string) => invoke<Folder>("add_folder", { path }),
