@@ -2,7 +2,75 @@
  * Intercepts the browser copy event on the rendered markdown article
  * and replaces the clipboard content with the original markdown source
  * lines corresponding to the user's selection.
+ *
+ * Source lines are only as precise as a block, so they are used only when the
+ * selection covers, in full, the blocks at both of its ends (everything in
+ * between is then covered too). Any other selection is left to the browser,
+ * which copies exactly what was selected.
  */
+
+/** Text the viewer adds to the document: not part of the source, never required in a selection. */
+const GENERATED = ".header-anchor, .footnote-backref, .copy-code-btn, style, script";
+
+/** Elements that are content on their own, with no text of theirs to select. */
+const VOID_CONTENT = "img, hr";
+
+/** A piece of the rendered document, and how much of it the selection takes. */
+interface Leaf {
+  node: Node;
+  selected: "none" | "partly" | "fully";
+}
+
+/**
+ * The content leaves of the container in document order, each marked with how
+ * much of it `range` selects. The range boundaries are matched while walking,
+ * without comparing positions.
+ */
+function contentLeaves(container: HTMLElement, range: Range): Leaf[] {
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const leaves: Leaf[] = [];
+  let inside = false;
+
+  const cross = (node: Node, offset: number) => {
+    if (node === startContainer && offset === startOffset) inside = true;
+    if (node === endContainer && offset === endOffset) inside = false;
+  };
+
+  const walk = (node: Node, generated: boolean) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const data = (node as Text).data;
+      if (node === startContainer) inside = true;
+      const from = node === startContainer ? startOffset : 0;
+      const to = node === endContainer ? endOffset : data.length;
+      const contentStart = data.length - data.trimStart().length;
+      const contentEnd = data.trimEnd().length;
+      if (!generated && contentStart < contentEnd) {
+        let selected: Leaf["selected"] = "none";
+        if (inside && Math.max(from, contentStart) < Math.min(to, contentEnd)) {
+          selected = from <= contentStart && to >= contentEnd ? "fully" : "partly";
+        }
+        leaves.push({ node, selected });
+      }
+      if (node === endContainer) inside = false;
+      return;
+    }
+    if (!(node instanceof Element)) return;
+
+    const skip = generated || node.matches(GENERATED);
+    if (!skip && node.matches(VOID_CONTENT)) {
+      leaves.push({ node, selected: inside ? "fully" : "none" });
+    }
+    const children = node.childNodes;
+    for (let i = 0; i < children.length; i++) {
+      cross(node, i);
+      walk(children[i], skip);
+    }
+    cross(node, children.length);
+  };
+
+  walk(container, false);
+  return leaves;
+}
 
 function findMappedAncestor(node: Node, container: HTMLElement): HTMLElement | null {
   let current: Node | null = node;
@@ -22,67 +90,51 @@ function parseMap(el: HTMLElement): [number, number] {
 }
 
 /**
- * Whether a selection covers a rendered block's meaningful text. This keeps
- * whitespace-only DOM differences (line wrapping, indentation) from turning
- * a full-block copy into a native text copy.
- */
-export function selectionCoversBlock(selectionText: string, blockText: string): boolean {
-  const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
-  return normalize(selectionText) === normalize(blockText);
-}
-
-function getSingleMappedBlock(selection: Selection, container: HTMLElement): HTMLElement | null {
-  const anchor = selection.anchorNode;
-  const focus = selection.focusNode;
-  if (!anchor || !focus) return null;
-  if (!container.contains(anchor) || !container.contains(focus)) return null;
-
-  const startEl = findMappedAncestor(anchor, container);
-  const endEl = findMappedAncestor(focus, container);
-  return startEl && startEl === endEl ? startEl : null;
-}
-
-/**
  * Given a DOM Selection within a source-mapped container, determine which
- * source lines are covered. Returns [startLine, endLine) or null.
+ * source lines it covers. Returns [startLine, endLine), or null when source
+ * lines cannot reproduce the selection exactly: it stops inside a block,
+ * reaches content that has no source mapping, or selects nothing.
  */
 export function getSourceRange(
   selection: Selection,
   container: HTMLElement,
 ): [number, number] | null {
-  const anchor = selection.anchorNode;
-  const focus = selection.focusNode;
-  if (!anchor || !focus) return null;
-  if (!container.contains(anchor) || !container.contains(focus)) return null;
-
-  const startEl = findMappedAncestor(anchor, container);
-  const endEl = findMappedAncestor(focus, container);
-  if (!startEl && !endEl) return null;
-
-  // Collect all mapped elements in document order.
-  const all = Array.from(container.querySelectorAll<HTMLElement>("[data-source-map]"));
-  if (all.length === 0) return null;
-
-  let startIdx = startEl ? all.indexOf(startEl) : 0;
-  let endIdx = endEl ? all.indexOf(endEl) : all.length - 1;
-
-  // If either element wasn't found in the list (shouldn't happen), bail.
-  if (startIdx === -1) startIdx = 0;
-  if (endIdx === -1) endIdx = all.length - 1;
-
-  // User may have selected backwards.
-  if (startIdx > endIdx) [startIdx, endIdx] = [endIdx, startIdx];
-
-  let minStart = Infinity;
-  let maxEnd = -Infinity;
-  for (let i = startIdx; i <= endIdx; i++) {
-    const [s, e] = parseMap(all[i]);
-    if (s < minStart) minStart = s;
-    if (e > maxEnd) maxEnd = e;
+  if (selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
+    return null;
   }
 
-  if (minStart === Infinity || maxEnd === -Infinity) return null;
-  return [minStart, maxEnd];
+  // The end blocks are those holding the first and last selected content, so a
+  // boundary that only touches a neighbouring block (triple click) drops it.
+  const leaves = contentLeaves(container, range);
+  const selected = leaves.filter((leaf) => leaf.selected !== "none");
+  if (selected.length === 0) return null;
+
+  const startEl = findMappedAncestor(selected[0].node, container);
+  const endEl = findMappedAncestor(selected[selected.length - 1].node, container);
+  if (!startEl || !endEl) return null;
+
+  const covered = leaves.every(
+    (leaf) =>
+      leaf.selected === "fully" || !(startEl.contains(leaf.node) || endEl.contains(leaf.node)),
+  );
+  if (!covered) return null;
+
+  // Only the end blocks bound the lines: a list or table lying between them in
+  // document order may extend past the last selected item.
+  const start = parseMap(startEl)[0];
+  const end = parseMap(endEl)[1];
+
+  // Footnotes render away from where they are written, so those lines may not
+  // hold everything that is selected.
+  const written = selected.every((leaf) => {
+    const block = findMappedAncestor(leaf.node, container);
+    if (!block) return true; // unmapped raw HTML in between: within the lines
+    const line = parseMap(block)[0];
+    return line >= start && line < end;
+  });
+  return written ? [start, end] : null;
 }
 
 /** Extract lines [start, end) from a source string. */
@@ -102,14 +154,6 @@ export function handleCopyAsMarkdown(
 ): boolean {
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed) return false;
-
-  const singleBlock = getSingleMappedBlock(selection, container);
-  if (
-    singleBlock &&
-    !selectionCoversBlock(selection.toString(), singleBlock.textContent ?? "")
-  ) {
-    return false;
-  }
 
   const range = getSourceRange(selection, container);
   if (!range) return false;
