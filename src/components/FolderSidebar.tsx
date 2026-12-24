@@ -3,6 +3,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { tauri, onFolderChanged, type AnnotatedFolder, type TreeNode } from "@/lib/tauri";
 import { usePreferences } from "@/lib/preferences";
 import { useExpandedDirs } from "@/lib/expandedDirs";
+import { basename, isWithin } from "@/lib/paths";
 import { sortTreeByModified } from "@/lib/fileTree";
 import { groupFolders, type FolderGroup } from "@/lib/folderGroups";
 import { Button } from "@/components/ui/button";
@@ -163,11 +164,10 @@ export const FolderSidebar = memo(function FolderSidebar({
   }, [updateExpandedDirs]);
 
   const handleCollapseAll = useCallback((rootPath: string) => {
-    const prefix = rootPath.endsWith("/") ? rootPath : `${rootPath}/`;
     updateExpandedDirs((previous) => {
       const next = new Set<string>();
       for (const path of previous) {
-        if (path !== rootPath && !path.startsWith(prefix)) next.add(path);
+        if (!isWithin(path, rootPath)) next.add(path);
       }
       return next.size === previous.size ? previous : next;
     });
@@ -343,7 +343,7 @@ export const FolderSidebar = memo(function FolderSidebar({
           </div>
           <div className="max-h-48 shrink-0 overflow-y-auto px-1">
             {pinnedFiles.map((path) => {
-              const name = path.split("/").pop() ?? path;
+              const name = basename(path);
               const isActive = path === activePath;
               return (
                 <ContextMenu key={path}>

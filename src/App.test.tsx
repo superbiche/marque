@@ -70,7 +70,7 @@ async function start(path: string, source: string) {
   await act(async () => {
     root!.render(<App />);
   });
-  await shows(source.replace(/^# /, ""));
+  await shows(source.split("\n")[0].replace(/^# /, ""));
 }
 
 async function shows(heading: string) {
@@ -79,6 +79,8 @@ async function shows(heading: string) {
     await vi.waitFor(() => expect(document.querySelector("h1")?.textContent).toContain(heading));
   });
 }
+
+const tabLabels = () => closeButtons().map((button) => button.previousElementSibling?.textContent);
 
 const closeButtons = () =>
   Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Close tab"]'));
@@ -111,5 +113,20 @@ describe("live reload of a file opened on its own", () => {
     // The welcome tab comes first, the file's tab second.
     await act(async () => closeButtons()[1].click());
     expect(backend.watched.at(-1)).toEqual([]);
+  });
+});
+
+describe("a document on Windows", () => {
+  it("is labelled with its name, and its relative links open next to it", async () => {
+    const path = "C:\\Users\\me\\notes\\plan.md";
+    const next = "C:\\Users\\me\\next.md";
+    await start(path, "# Plan\n\n[then](../next.md)");
+    expect(tabLabels()).toEqual(["Welcome", "plan.md"]);
+
+    backend.files[next] = "# Next";
+    await act(async () => document.querySelector<HTMLAnchorElement>('a[href="../next.md"]')!.click());
+    await shows("Next");
+    expect(tabLabels()).toEqual(["Welcome", "plan.md", "next.md"]);
+    expect(backend.watched.at(-1)).toEqual([next, path]);
   });
 });

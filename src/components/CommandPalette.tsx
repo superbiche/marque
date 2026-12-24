@@ -10,6 +10,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { tauri, type Folder } from "@/lib/tauri";
 import { rankActions } from "@/lib/actionSearch";
+import { basename } from "@/lib/paths";
 import type { PaletteSource } from "@/lib/paletteSources";
 import { usePaletteResults } from "./usePaletteResults";
 import type { LucideIcon } from "lucide-react";
@@ -249,7 +250,7 @@ export function CommandPalette({
             <>
               <FileText className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" />
               <div className="flex-1 truncate">
-                <div className="truncate font-medium">{r.relative_path.split("/").pop()}</div>
+                <div className="truncate font-medium">{basename(r.absolute_path)}</div>
                 <div className="truncate text-xs text-muted-foreground">{r.relative_path}</div>
               </div>
               <Badge variant="secondary" className="ml-2 shrink-0">{r.folder_name}</Badge>

@@ -1,13 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyLink, normalizePosixPath } from "./links";
-
-describe("normalizePosixPath", () => {
-  it("normalizes dot segments without using Node path APIs", () => {
-    expect(normalizePosixPath("/docs/./guides/../intro.md")).toBe("/docs/intro.md");
-    expect(normalizePosixPath("notes/../../guide.md")).toBe("../guide.md");
-    expect(normalizePosixPath("/")).toBe("/");
-  });
-});
+import { classifyLink } from "./links";
 
 describe("classifyLink", () => {
   it("classifies decoded in-document anchors", () => {
@@ -66,6 +58,20 @@ describe("classifyLink", () => {
       kind: "path",
       path: "/docs/diagram.svg",
     });
+  });
+
+  it("resolves links from a document on Windows", () => {
+    const doc = "C:\\repo\\docs\\plan.md";
+    expect(classifyLink("../README.md#Usage", doc)).toEqual({
+      kind: "markdown",
+      path: "C:\\repo\\README.md",
+      fragment: "Usage",
+    });
+    expect(classifyLink("notes%5Ca%20b.md", doc)).toEqual({
+      kind: "markdown",
+      path: "C:\\repo\\docs\\notes\\a b.md",
+    });
+    expect(classifyLink("%5C%5Cattacker%5Cshare%5Ca.md", doc)).toEqual({ kind: "unresolved" });
   });
 
   it("does not guess a relative path without a current document", () => {

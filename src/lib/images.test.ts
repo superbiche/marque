@@ -29,6 +29,22 @@ describe("resolveLocalImagePath", () => {
     expect(resolveLocalImagePath("asset://localhost/%2Fetc%2Fpasswd", doc)).toBeNull();
   });
 
+  it("resolves images of a document on Windows", () => {
+    const windows = "C:\\repo\\docs\\plan.md";
+    expect(resolveLocalImagePath("img/a.png", windows)).toBe("C:\\repo\\docs\\img\\a.png");
+    expect(resolveLocalImagePath("..%5Clogo.svg", windows)).toBe("C:\\repo\\logo.svg");
+    expect(resolveLocalImagePath("C:%5Cshots%5Ca.png", windows)).toBe("C:\\shots\\a.png");
+    expect(resolveLocalImagePath("file:///C:/shots/a%20b.png", windows)).toBe("C:\\shots\\a b.png");
+    expect(resolveLocalImagePath("https://example.com/a.png", windows)).toBeNull();
+  });
+
+  it("never resolves an image of a Windows document to a server share", () => {
+    const windows = "C:\\repo\\plan.md";
+    expect(resolveLocalImagePath("\\\\attacker\\share\\a.png", windows)).toBeNull();
+    expect(resolveLocalImagePath("%2F%2Fattacker%2Fshare%2Fa.png", windows)).toBeNull();
+    expect(resolveLocalImagePath("file://///attacker/share/a.png", windows)).toBeNull();
+  });
+
   it("returns null for relative paths without a known document location", () => {
     expect(resolveLocalImagePath("diagram.png")).toBeNull();
     expect(resolveLocalImagePath("diagram.png", "welcome")).toBeNull();
