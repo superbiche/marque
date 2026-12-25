@@ -21,6 +21,7 @@ const backend = vi.hoisted(() => {
     opened: [] as string[],
     reloaded: [] as string[],
     fileChanged: (_paths: string[]) => {},
+    fileRemoved: (_paths: string[]) => {},
   };
 });
 
@@ -54,6 +55,10 @@ vi.mock("@/lib/tauri", () => {
     },
     onFileChanged: async (cb: (paths: string[]) => void) => {
       backend.fileChanged = cb;
+      return () => {};
+    },
+    onFileRemoved: async (cb: (paths: string[]) => void) => {
+      backend.fileRemoved = cb;
       return () => {};
     },
     onFolderChanged: unlisten,
@@ -135,6 +140,16 @@ describe("live reload of a file opened on its own", () => {
     // The welcome tab comes first, the file's tab second.
     await act(async () => closeButtons()[1].click());
     expect(backend.watched.at(-1)).toEqual([]);
+  });
+
+  it("says so when an open file is deleted, and keeps what it shows", async () => {
+    await start(path, "# Draft");
+
+    await act(async () => backend.fileRemoved([path]));
+
+    expect(document.body.textContent).toContain("plan.md was deleted or moved.");
+    await shows("Draft");
+    expect(tabLabels()).toEqual(["Welcome", "plan.md"]);
   });
 
   // Opening a file moves it to the top of the recent files; a reload must not.

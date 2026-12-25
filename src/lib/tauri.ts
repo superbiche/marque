@@ -150,6 +150,11 @@ export function onFileChanged(cb: (paths: string[]) => void): Promise<UnlistenFn
   return listen<string[]>("file://changed", (e) => cb(e.payload));
 }
 
+/** Open files that were deleted or moved away, by the paths that opened them. */
+export function onFileRemoved(cb: (paths: string[]) => void): Promise<UnlistenFn> {
+  return listen<string[]>("file://removed", (e) => cb(e.payload));
+}
+
 export function onCliTarget(cb: (t: InitialTarget) => void): Promise<UnlistenFn> {
   return listen<InitialTarget>("cli://target", (e) => cb(e.payload));
 }

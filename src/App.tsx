@@ -19,6 +19,7 @@ import {
   onCliTarget,
   onFolderChanged,
   onFileChanged,
+  onFileRemoved,
   onMenuAction,
   type AnnotatedFolder,
   type MenuActionId,
@@ -169,6 +170,20 @@ function AppShell() {
           } catch {
             // File may have been deleted; ignore
           }
+        }
+      }
+    });
+    return () => {
+      off.then((fn) => fn());
+    };
+  }, []);
+
+  // The tab keeps what it read; say that the disk no longer has it.
+  useEffect(() => {
+    const off = onFileRemoved((paths) => {
+      for (const tab of Object.values(tabsRef.current)) {
+        if (tab.filePath && paths.includes(tab.filePath)) {
+          notifyApp(`${tab.title} was deleted or moved. Its tab shows the last version read.`);
         }
       }
     });
