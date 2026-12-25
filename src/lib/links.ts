@@ -1,4 +1,4 @@
-import { resolveReference } from "./paths";
+import { isWindowsPath, resolveReference } from "./paths";
 
 export type LinkTarget =
   | { kind: "anchor"; slug: string }
@@ -8,7 +8,9 @@ export type LinkTarget =
   | { kind: "unresolved" };
 
 const MARKDOWN_EXTENSION = /\.(?:md|markdown|mdown|mkd|mdx)$/i;
-const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+// Two characters or more: a single letter before the colon is a drive.
+const SCHEME = /^[a-z][a-z0-9+.-]+:/i;
+const DRIVE = /^[a-z]:/i;
 
 function decodeHref(href: string): string {
   try {
@@ -28,6 +30,11 @@ export function classifyLink(href: string, currentFilePath?: string): LinkTarget
 
   if (SCHEME.test(decoded)) {
     return { kind: "external", url: decoded };
+  }
+
+  // A drive means something in a document on Windows only.
+  if (DRIVE.test(decoded) && !(currentFilePath && isWindowsPath(currentFilePath))) {
+    return { kind: "unresolved" };
   }
 
   const hash = decoded.indexOf("#");

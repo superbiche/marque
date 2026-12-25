@@ -5,7 +5,9 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum InitialTarget {
-    File { path: String },
+    /// `path` is the file, `name` what the user called it: they differ when
+    /// the call named a link to the file.
+    File { path: String, name: String },
     Folder { path: String },
     None,
 }
@@ -36,14 +38,15 @@ fn path_argument(args: &[String]) -> Option<&String> {
     args.iter().skip(1).find(|a| !a.starts_with("--"))
 }
 
-fn open(path: &Path) -> InitialTarget {
-    match std::fs::canonicalize(path) {
-        Ok(abs) => classify(&abs),
+fn open(typed: &Path) -> InitialTarget {
+    match std::fs::canonicalize(typed) {
+        Ok(abs) => classify(&abs, typed),
         Err(_) => InitialTarget::None,
     }
 }
 
-pub(crate) fn classify(path: &Path) -> InitialTarget {
+/// `typed` is the path the user gave for `path`.
+pub(crate) fn classify(path: &Path, typed: &Path) -> InitialTarget {
     let s = match path.to_str() {
         Some(s) => paths::plain(s),
         None => return InitialTarget::None,
@@ -51,7 +54,11 @@ pub(crate) fn classify(path: &Path) -> InitialTarget {
     if path.is_dir() {
         InitialTarget::Folder { path: s }
     } else if path.is_file() {
-        InitialTarget::File { path: s }
+        let name = typed.file_name().or_else(|| path.file_name()).unwrap_or_default();
+        InitialTarget::File {
+            path: s,
+            name: name.to_string_lossy().into_owned(),
+        }
     } else {
         InitialTarget::None
     }
@@ -82,7 +89,7 @@ mod tests {
         fs::write(&p, "# hi").unwrap();
         let args = vec!["marque".into(), p.to_string_lossy().into_owned()];
         match resolve(&args) {
-            InitialTarget::File { path } => assert!(path.ends_with("a.md")),
+            InitialTarget::File { path, .. } => assert!(path.ends_with("a.md")),
             other => panic!("expected file, got {:?}", other),
         }
     }
@@ -127,7 +134,7 @@ mod tests {
 
         assert_eq!(
             resolve_from(&argv("Cargo.toml"), &cwd),
-            InitialTarget::File { path: resolved(&file) }
+            InitialTarget::File { path: resolved(&file), name: "Cargo.toml".into() }
         );
         assert_eq!(
             resolve_from(&argv("."), &cwd),
@@ -136,7 +143,7 @@ mod tests {
         // An absolute argument does not depend on the directory.
         assert_eq!(
             resolve_from(&argv(file.to_str().unwrap()), dir.path()),
-            InitialTarget::File { path: resolved(&file) }
+            InitialTarget::File { path: resolved(&file), name: "Cargo.toml".into() }
         );
     }
 
@@ -158,8 +165,23 @@ mod tests {
             resolve(&argv(file.to_str().unwrap())),
             resolve_from(&argv("a.md"), dir.path()),
         ] {
-            let InitialTarget::File { path } = target else { panic!("expected a file") };
+            let InitialTarget::File { path, .. } = target else { panic!("expected a file") };
             assert!(!path.starts_with(r"\\?\"), "{path}");
         }
+    }
+
+    /// A link opens the file it leads to, under the name the user typed.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_keeps_the_name_it_was_called_by() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan-v3.md");
+        fs::write(&file, "x").unwrap();
+        let link = dir.path().join("latest.md");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let expected = InitialTarget::File { path: resolved(&file), name: "latest.md".into() };
+
+        assert_eq!(resolve(&argv(link.to_str().unwrap())), expected);
+        assert_eq!(resolve_from(&argv("latest.md"), dir.path()), expected);
     }
 }

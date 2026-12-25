@@ -18,7 +18,9 @@ use settings::{settings_dir, Settings};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::Manager;
-use watcher::{hydrate_folder, hydrate_folders, OpenFileWatcher, SharedWatchers, Watchers};
+use watcher::{
+    hydrate_folder, hydrate_folders, OpenFileEvent, OpenFileWatcher, SharedWatchers, Watchers,
+};
 
 /// Event asking the frontend to flush pending highlights saves before the
 /// window is destroyed; the frontend answers with the `confirm_close`
@@ -422,8 +424,12 @@ pub fn run() {
             // Without it the app still opens documents; only folder
             // workspaces reload them then.
             let handle = app.handle().clone();
-            match OpenFileWatcher::new(move |paths| {
-                let _ = tauri::Emitter::emit(&handle, "file://changed", &paths);
+            match OpenFileWatcher::new(move |event| {
+                let (name, paths) = match event {
+                    OpenFileEvent::Changed(paths) => ("file://changed", paths),
+                    OpenFileEvent::Removed(paths) => ("file://removed", paths),
+                };
+                let _ = tauri::Emitter::emit(&handle, name, &paths);
             }) {
                 Ok(open_files) => {
                     app.manage(open_files);
@@ -486,7 +492,7 @@ pub fn run() {
         if let tauri::RunEvent::Opened { urls } = _event {
             for url in urls {
                 if let Ok(path) = url.to_file_path() {
-                    let target = cli::classify(&path);
+                    let target = cli::classify(&path, &path);
                     if target != cli::InitialTarget::None {
                         handle_target(_app_handle, target);
                         break;

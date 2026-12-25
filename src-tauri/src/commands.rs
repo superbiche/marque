@@ -45,17 +45,27 @@ pub fn set_initial_target(target: InitialTarget, state: State<'_, InitialTargetS
     *state.0.lock() = target;
 }
 
+/// A document as it was just read.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedDocument {
+    pub source: String,
+    /// `crate::fs::document_identity`: two paths with the same one are one
+    /// document, and it gets one tab.
+    pub real_path: String,
+}
+
 /// Open a document: read it and put it first among the recent files.
 #[tauri::command]
 pub fn read_file(
     app: AppHandle,
     path: String,
     registry: State<'_, SharedRegistry>,
-) -> AppResult<String> {
-    let contents = read_document(&app, &path, &registry)?;
+) -> AppResult<OpenedDocument> {
+    let document = read_document(&app, &path, &registry)?;
     registry.push_recent(path);
     Arc::clone(&*registry).persist_async(settings_dir());
-    Ok(contents)
+    Ok(document)
 }
 
 /// Read an open document again because it changed on disk. Nobody opened it,
@@ -65,12 +75,16 @@ pub fn reload_file(
     app: AppHandle,
     path: String,
     registry: State<'_, SharedRegistry>,
-) -> AppResult<String> {
+) -> AppResult<OpenedDocument> {
     read_document(&app, &path, &registry)
 }
 
 /// Read a document and let the webview load the images next to it.
-fn read_document(app: &AppHandle, path: &str, registry: &SharedRegistry) -> AppResult<String> {
+fn read_document(
+    app: &AppHandle,
+    path: &str,
+    registry: &SharedRegistry,
+) -> AppResult<OpenedDocument> {
     let contents = crate::fs::read_text(path)?;
     // Resolve symlinks and `..` before choosing what the asset protocol may
     // serve, so the grant lands on the document's real directory. If the path
@@ -84,7 +98,10 @@ fn read_document(app: &AppHandle, path: &str, registry: &SharedRegistry) -> AppR
     } else {
         eprintln!("marque: could not resolve {path}; local images will not load");
     }
-    Ok(contents)
+    Ok(OpenedDocument {
+        source: contents,
+        real_path: crate::fs::document_identity(path),
+    })
 }
 
 /// Watch exactly these documents, the ones open in tabs, for live reload.

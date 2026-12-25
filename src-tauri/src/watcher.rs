@@ -6,7 +6,7 @@ use ignore::gitignore::GitignoreBuilder;
 use notify_debouncer_full::{
     new_debouncer,
     notify::event::{AccessKind, AccessMode, ModifyKind},
-    notify::{EventKind, RecursiveMode},
+    notify::{Event, EventKind, RecursiveMode, Watcher as _},
     DebounceEventResult,
     DebouncedEvent,
     Debouncer,
@@ -15,8 +15,9 @@ use notify_debouncer_full::{
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 pub const WATCH_LIMIT: usize = 10_000;
@@ -390,71 +391,89 @@ pub type SharedWatchers = Arc<Watchers>;
 ///
 /// It watches the directory of each file, not the file: editors and agents
 /// often save by renaming a new file over the old one.
+///
+/// It takes the events as the system sends them, not through the debouncer.
+/// That one reports the net change of a tree: a file it saw created or saved
+/// and then renamed is reported under the new name only, and one then removed
+/// is not reported at all.
 pub struct OpenFileWatcher {
     inner: Arc<OpenFiles>,
 }
 
+/// What happened to open files, each named by the path it was opened by.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenFileEvent {
+    Changed(Vec<String>),
+    /// Deleted or moved away. Reported once; a file that comes back is
+    /// `Changed`.
+    Removed(Vec<String>),
+}
+
 struct OpenFiles {
-    report: Box<dyn Fn(Vec<String>) + Send + Sync>,
+    report: Box<dyn Fn(OpenFileEvent) + Send + Sync>,
     state: parking_lot::Mutex<OpenFileState>,
 }
 
 struct OpenFileState {
-    debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    watcher: notify::RecommendedWatcher,
     /// Each open path, as the frontend spells it, with the paths under which
     /// a change to it is reported.
     files: HashMap<String, Vec<PathBuf>>,
     directories: HashSet<PathBuf>,
+    /// The open paths reported as removed and not back since.
+    removed: HashSet<String>,
 }
 
 impl OpenFileWatcher {
-    /// `report` receives open paths that changed, spelled as they were given.
-    pub fn new(report: impl Fn(Vec<String>) + Send + Sync + 'static) -> anyhow::Result<Self> {
-        let weak_slot = Arc::new(parking_lot::Mutex::new(Weak::<OpenFiles>::new()));
-        let callback_slot = Arc::clone(&weak_slot);
-        let debouncer = new_debouncer(
-            Duration::from_millis(200),
-            None,
-            move |result: DebounceEventResult| {
-                if let Ok(events) = result {
-                    if let Some(inner) = callback_slot.lock().upgrade() {
-                        inner.handle_events(events);
-                    }
-                }
-            },
-        )?;
+    /// `report` receives the open paths, spelled as they were given.
+    pub fn new(report: impl Fn(OpenFileEvent) + Send + Sync + 'static) -> anyhow::Result<Self> {
+        let (sender, events) = channel();
         let inner = Arc::new(OpenFiles {
             report: Box::new(report),
             state: parking_lot::Mutex::new(OpenFileState {
-                debouncer,
+                watcher: notify::recommended_watcher(sender)?,
                 files: HashMap::new(),
                 directories: HashSet::new(),
+                removed: HashSet::new(),
             }),
         });
-        *weak_slot.lock() = Arc::downgrade(&inner);
+        let weak = Arc::downgrade(&inner);
+        // Ends with the watcher: dropping it closes the channel.
+        std::thread::Builder::new()
+            .name("open-files".into())
+            .spawn(move || {
+                while let Ok(first) = events.recv() {
+                    let batch = gather(first, &events);
+                    let Some(inner) = weak.upgrade() else { break };
+                    inner.handle_events(batch);
+                }
+            })?;
         Ok(Self { inner })
     }
 
     /// Watch exactly `paths`. A newly watched file is reported once, so that
-    /// an edit made between its first read and the watch is not lost.
+    /// an edit or a removal made between its first read and the watch is not
+    /// lost.
     pub fn set(&self, paths: Vec<String>) {
-        let added: Vec<String> = {
+        let events = {
             let mut state = self.inner.state.lock();
-            let added = paths
+            let added: Vec<String> = paths
                 .iter()
                 .filter(|path| !state.files.contains_key(*path))
                 .cloned()
                 .collect();
             state.files = paths.into_iter().map(|path| (path, Vec::new())).collect();
+            let OpenFileState { files, removed, .. } = &mut *state;
+            removed.retain(|path| files.contains_key(path));
             state.resync();
-            added
+            state.look_at(added)
         };
-        self.inner.report_existing(added);
+        self.inner.send(events);
     }
 }
 
 impl OpenFiles {
-    fn handle_events(&self, events: Vec<DebouncedEvent>) {
+    fn handle_events(&self, events: Vec<Event>) {
         let mut state = self.state.lock();
         let mut changed = HashSet::new();
         for event in events.iter().filter(|event| changes_content(&event.kind)) {
@@ -469,7 +488,7 @@ impl OpenFiles {
                 // The OS watch follows the old directory, not its path: drop
                 // it, `resync` watches whatever is at the path now.
                 if moved && state.directories.remove(path) {
-                    let _ = state.debouncer.unwatch(path);
+                    let _ = state.watcher.unwatch(path);
                 }
                 for (file, locations) in &state.files {
                     if locations.iter().any(|location| {
@@ -485,20 +504,42 @@ impl OpenFiles {
         }
         // A directory may have come back, or a symlink may point elsewhere.
         state.resync();
+        let events = state.look_at(changed.into_iter().collect());
         drop(state);
-        self.report_existing(changed.into_iter().collect());
+        self.send(events);
     }
 
-    fn report_existing(&self, mut paths: Vec<String>) {
-        paths.retain(|path| Path::new(path).is_file());
-        paths.sort();
-        if !paths.is_empty() {
-            (self.report)(paths);
+    fn send(&self, events: Vec<OpenFileEvent>) {
+        for event in events {
+            (self.report)(event);
         }
     }
 }
 
 impl OpenFileState {
+    /// What to report about open `paths` that something happened to.
+    fn look_at(&mut self, paths: Vec<String>) -> Vec<OpenFileEvent> {
+        let mut changed = Vec::new();
+        let mut removed = Vec::new();
+        for path in paths {
+            if Path::new(&path).is_file() {
+                self.removed.remove(&path);
+                changed.push(path);
+            } else if is_gone(Path::new(&path)) && self.removed.insert(path.clone()) {
+                removed.push(path);
+            }
+        }
+        changed.sort();
+        removed.sort();
+        [
+            (!changed.is_empty()).then_some(OpenFileEvent::Changed(changed)),
+            (!removed.is_empty()).then_some(OpenFileEvent::Removed(removed)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// Bring the OS watches in line with the open files.
     fn resync(&mut self) {
         for (path, locations) in &mut self.files {
@@ -513,11 +554,11 @@ impl OpenFileState {
         let (to_remove, to_add) = watch_set_diff(&self.directories, &desired);
         for directory in to_remove {
             // Best-effort: a deleted directory has left the OS watch set.
-            let _ = self.debouncer.unwatch(&directory);
+            let _ = self.watcher.unwatch(&directory);
             self.directories.remove(&directory);
         }
         for directory in to_add {
-            match self.debouncer.watch(&directory, RecursiveMode::NonRecursive) {
+            match self.watcher.watch(&directory, RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     self.directories.insert(directory);
                 }
@@ -527,6 +568,32 @@ impl OpenFileState {
                 ),
             }
         }
+    }
+}
+
+/// How long events are gathered before the open files are looked at.
+const GATHER: Duration = Duration::from_millis(200);
+
+/// `first` and the events that follow it within `GATHER`.
+fn gather(first: notify::Result<Event>, events: &Receiver<notify::Result<Event>>) -> Vec<Event> {
+    let deadline = Instant::now() + GATHER;
+    let mut batch: Vec<Event> = first.into_iter().collect();
+    // The clock is read too: a file written without pause would never yield.
+    while Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(event) = events.recv_timeout(left) else { break };
+        batch.extend(event);
+    }
+    batch
+}
+
+/// Whether there is no file at `path` any more. An error that does not say so
+/// (a share that dropped, a permission) is not taken for a removal.
+fn is_gone(path: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::metadata(path) {
+        Ok(metadata) => !metadata.is_file(),
+        Err(error) => matches!(error.kind(), NotFound | NotADirectory),
     }
 }
 
@@ -574,7 +641,7 @@ fn directory_to_watch(location: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::mpsc::{channel, Receiver};
+    use std::io::Write;
     use tempfile::tempdir;
 
     #[test]
@@ -637,7 +704,7 @@ mod tests {
         fs::write(&file, "one").unwrap();
         let root = docs.parent().unwrap().to_path_buf();
 
-        let (sender, batches) = std::sync::mpsc::channel();
+        let (sender, batches) = channel();
         let mut debouncer = new_debouncer(
             Duration::from_millis(200),
             None,
@@ -660,34 +727,54 @@ mod tests {
             assert_eq!(folder_event_paths(&root, &events), Vec::<&Path>::new());
         }
 
-        fs::write(&file, "two").unwrap();
-        let events = batches.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(folder_event_paths(&root, &events).contains(&file.as_path()));
+        // A writer slower than the debounce, as a loaded machine can make any:
+        // on Linux the open is then a batch of its own, ahead of the change.
+        let mut writer = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        writer.write_all(b"two").unwrap();
+        drop(writer);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let events = batches
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the write was never reported");
+            if folder_event_paths(&root, &events).contains(&file.as_path()) {
+                break;
+            }
+        }
     }
 
     /// Generous: filesystem events are slow on loaded CI runners.
     const WAIT: Duration = Duration::from_secs(10);
 
-    fn open_file_watcher() -> (OpenFileWatcher, Receiver<Vec<String>>) {
+    fn open_file_watcher() -> (OpenFileWatcher, Receiver<OpenFileEvent>) {
         let (sender, reports) = channel();
-        let watcher = OpenFileWatcher::new(move |paths| {
-            let _ = sender.send(paths);
+        let watcher = OpenFileWatcher::new(move |event| {
+            let _ = sender.send(event);
         })
         .unwrap();
         (watcher, reports)
     }
 
     /// Drop the reports still on their way (the debounce is 200 ms).
-    fn settle(reports: &Receiver<Vec<String>>) {
+    fn settle(reports: &Receiver<OpenFileEvent>) {
         while reports.recv_timeout(Duration::from_millis(700)).is_ok() {}
     }
 
-    fn assert_quiet(reports: &Receiver<Vec<String>>) {
+    fn assert_quiet(reports: &Receiver<OpenFileEvent>) {
         assert!(reports.recv_timeout(Duration::from_secs(1)).is_err());
     }
 
     fn string(path: &Path) -> String {
         path.to_str().unwrap().to_owned()
+    }
+
+    fn changed(path: &Path) -> OpenFileEvent {
+        OpenFileEvent::Changed(vec![string(path)])
+    }
+
+    fn removed(path: &Path) -> OpenFileEvent {
+        OpenFileEvent::Removed(vec![string(path)])
     }
 
     #[test]
@@ -699,13 +786,13 @@ mod tests {
 
         watcher.set(vec![string(&file)]);
         // Once at the start: the file may have changed since it was read.
-        assert_eq!(reports.try_recv().unwrap(), vec![string(&file)]);
+        assert_eq!(reports.try_recv().unwrap(), changed(&file));
         settle(&reports);
         watcher.set(vec![string(&file)]);
         assert_quiet(&reports);
 
         fs::write(&file, "two").unwrap();
-        assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&file)]);
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), changed(&file));
     }
 
     #[test]
@@ -721,7 +808,7 @@ mod tests {
             let temporary = dir.path().join(".plan.md.swp");
             fs::write(&temporary, text).unwrap();
             fs::rename(&temporary, &file).unwrap();
-            assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&file)]);
+            assert_eq!(reports.recv_timeout(WAIT).unwrap(), changed(&file));
             settle(&reports);
         }
     }
@@ -760,10 +847,98 @@ mod tests {
         fs::write(&closed, "two").unwrap();
         assert_quiet(&reports);
         fs::write(&kept, "two").unwrap();
-        assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&kept)]);
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), changed(&kept));
 
         watcher.set(Vec::new());
         assert!(watcher.inner.state.lock().directories.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_open_file_is_reported_once_and_again_when_it_is_back() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        settle(&reports);
+
+        fs::remove_file(&file).unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), removed(&file));
+        settle(&reports);
+        // The tabs changed; this file was already reported.
+        watcher.set(vec![string(&file)]);
+        assert_quiet(&reports);
+
+        fs::write(&file, "two").unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), changed(&file));
+    }
+
+    #[test]
+    fn an_open_file_that_is_moved_away_is_reported_as_removed() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        settle(&reports);
+
+        fs::rename(&file, dir.path().join("done.md")).unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), removed(&file));
+    }
+
+    /// Saved and moved away at once: a debouncer that reports the net change
+    /// names the new file only.
+    #[test]
+    fn an_open_file_moved_away_right_after_a_save_is_reported_as_removed() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        settle(&reports);
+
+        let temporary = dir.path().join(".plan.md.swp");
+        fs::write(&temporary, "two").unwrap();
+        fs::rename(&temporary, &file).unwrap();
+        fs::rename(&file, dir.path().join("done.md")).unwrap();
+        // The save may be seen on its own first.
+        while reports.recv_timeout(WAIT).unwrap() != removed(&file) {}
+    }
+
+    /// Deleted between its first read and the watch.
+    #[test]
+    fn a_file_already_gone_when_it_is_watched_is_reported_as_removed() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        assert_eq!(reports.try_recv().unwrap(), removed(&file));
+    }
+
+    #[test]
+    fn only_a_missing_file_is_gone() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        assert!(is_gone(&file));
+        fs::write(&file, "x").unwrap();
+        assert!(!is_gone(&file));
+        // The folder it was in is a file now.
+        assert!(is_gone(&file.join("below.md")));
+        // A folder has taken its place.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(is_gone(&file));
+    }
+
+    /// An error other than "not found" says nothing about the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_not_gone() {
+        let dir = tempdir().unwrap();
+        let cycle = dir.path().join("cycle.md");
+        std::os::unix::fs::symlink(&cycle, &cycle).unwrap();
+        assert!(fs::metadata(&cycle).is_err());
+        assert!(!is_gone(&cycle));
     }
 
     #[cfg(unix)]
@@ -780,7 +955,7 @@ mod tests {
         settle(&reports);
 
         fs::write(&target, "two").unwrap();
-        assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&link)]);
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), changed(&link));
     }
 
     /// An inotify watch stays with its directory, not with the path.
@@ -797,7 +972,7 @@ mod tests {
         settle(&reports);
         let assert_edit_reported = |text: &str| {
             fs::write(&file, text).unwrap();
-            assert_eq!(reports.recv_timeout(WAIT).unwrap(), vec![string(&file)]);
+            assert_eq!(reports.recv_timeout(WAIT).unwrap(), changed(&file));
             settle(&reports);
         };
 
@@ -810,6 +985,7 @@ mod tests {
 
         // Removed, and back only later.
         fs::remove_dir_all(dir.path().join("docs")).unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), removed(&file));
         settle(&reports);
         fs::create_dir_all(&plans).unwrap();
         settle(&reports);

@@ -31,12 +31,17 @@ export function dirname(path: string): string {
   return path.slice(0, slash);
 }
 
-/** Whether `path` is `directory` or lies below it. Both as the backend spells them. */
+/**
+ * Whether `path` is `directory` or lies below it. Both as the backend spells
+ * them, but Windows names a file in any case (`C:\Docs` is `c:\docs`).
+ */
 export function isWithin(path: string, directory: string): boolean {
-  if (path === directory) return true;
-  const separator = isWindowsPath(directory) ? "\\" : "/";
+  const windows = isWindowsPath(directory);
+  const fold = (value: string) => (windows ? value.toLowerCase() : value);
+  if (fold(path) === fold(directory)) return true;
+  const separator = windows ? "\\" : "/";
   const prefix = directory.endsWith(separator) ? directory : directory + separator;
-  return path.startsWith(prefix);
+  return fold(path).startsWith(fold(prefix));
 }
 
 /** Normalize a POSIX path without using Node APIs in the webview bundle. */

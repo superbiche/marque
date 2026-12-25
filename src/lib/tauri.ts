@@ -3,9 +3,16 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Highlight } from "./highlights";
 
 export type InitialTarget =
-  | { kind: "file"; path: string }
+  /** `name` is what the call named the file by; `path` is the file it leads to. */
+  | { kind: "file"; path: string; name: string }
   | { kind: "folder"; path: string }
   | { kind: "none" };
+
+export interface OpenedDocument {
+  source: string;
+  /** The file the path leads to: two paths with the same one are one document. */
+  realPath: string;
+}
 
 export interface Folder {
   id: string;
@@ -55,9 +62,9 @@ export const tauri = {
   getInitialTarget: () => invoke<InitialTarget>("get_initial_target"),
   setInitialTarget: (target: InitialTarget) => invoke<void>("set_initial_target", { target }),
   /** Open a document: its text, and it moves to the top of the recent files. */
-  readFile: (path: string) => invoke<string>("read_file", { path }),
+  readFile: (path: string) => invoke<OpenedDocument>("read_file", { path }),
   /** An open document's text again, after it changed on disk. */
-  reloadFile: (path: string) => invoke<string>("reload_file", { path }),
+  reloadFile: (path: string) => invoke<OpenedDocument>("reload_file", { path }),
   /** The files open in tabs; the backend reports their changes (`onFileChanged`). */
   setWatchedFiles: (paths: string[]) => invoke<void>("set_watched_files", { paths }),
   listFolders: () => invoke<Folder[]>("list_folders"),
@@ -141,6 +148,11 @@ export function onFolderChanged(cb: (folderId: string) => void): Promise<Unliste
 
 export function onFileChanged(cb: (paths: string[]) => void): Promise<UnlistenFn> {
   return listen<string[]>("file://changed", (e) => cb(e.payload));
+}
+
+/** Open files that were deleted or moved away, by the paths that opened them. */
+export function onFileRemoved(cb: (paths: string[]) => void): Promise<UnlistenFn> {
+  return listen<string[]>("file://removed", (e) => cb(e.payload));
 }
 
 export function onCliTarget(cb: (t: InitialTarget) => void): Promise<UnlistenFn> {
