@@ -27,6 +27,7 @@ Renamed project from `marky` to `marque`. New home at [superbiche/marque](https:
 - Windows: "Collapse all" also closes the subfolders remembered under another letter case of the folder's path.
 - A link that starts with a drive letter is read as a path, not as a web address: on Windows a full path (`D%3A/notes/a.md`) opens the document, and `C%3Aname` does nothing.
 - An open file that is deleted or renamed is now reported; its tab keeps the last version read.
+- A link that leads nowhere (a server share in a Windows document, for one) does nothing: the window could navigate away from the app.
 
 ### Changed
 - Dependencies: DOMPurify 3.5.1, the direct copy and Mermaid's, and `cookie` 0.18.4 under Tauri, for GHSA-hrxw-jjj6-2g2j (high), GHSA-qm7q-q8h9-jg8q and GHSA-8wcq-xq25-7fhm (medium).

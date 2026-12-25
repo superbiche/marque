@@ -198,6 +198,16 @@ describe("a file reached by more than one path", () => {
     expect(tabLabels()).toEqual(["Welcome", "latest.md"]);
   });
 
+  it("is named as the command called it when the command opens it", async () => {
+    await start("/home/u/index.md", "# Index");
+    backend.files[file] = "# Plan";
+
+    await act(async () => backend.cliTarget({ kind: "file", path: file, name: "latest.md" }));
+    await shows("Plan");
+
+    expect(tabLabels()).toEqual(["Welcome", "index.md", "latest.md"]);
+  });
+
   it("has one tab when a mapped drive and its share both name it", async () => {
     const share = "\\\\server\\plans\\plan.md";
     await start("C:\\notes\\a.md", "# A");
@@ -245,5 +255,24 @@ describe("a file reached by more than one path", () => {
     // The tab is now that file's: opening it by name gives no second one.
     await act(async () => backend.drop([file]));
     expect(tabLabels()).toEqual(["Welcome", "latest.md"]);
+  });
+});
+
+describe("a link that leads nowhere", () => {
+  it.each([
+    ["a drive-relative name", "C:\\repo\\plan.md", "C%3Aname"],
+    ["a server share", "C:\\repo\\plan.md", "//server/share/a.md"],
+    ["a drive outside Windows", "/home/u/plan.md", "D%3A/notes/a.md"],
+  ])("does nothing for %s, in the webview too", async (_what, path, href) => {
+    await start(path, `# Plan\n\n[nowhere](${href})`);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+
+    await act(async () => {
+      document.querySelector(`a[href="${href}"]`)!.dispatchEvent(click);
+    });
+
+    expect(click.defaultPrevented).toBe(true);
+    expect(tabLabels()).toEqual(["Welcome", "plan.md"]);
+    expect(backend.opened).toEqual([path]);
   });
 });

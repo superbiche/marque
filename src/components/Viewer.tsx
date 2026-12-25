@@ -664,22 +664,21 @@ export const Viewer = React.memo(function Viewer({
       const href = anchor.getAttribute("href");
       if (href === null) return;
 
+      // Every link, one that leads nowhere too: the webview never leaves the
+      // app on its own.
+      event.preventDefault();
       const target = classifyLink(href, filePath);
       switch (target.kind) {
         case "anchor":
-          event.preventDefault();
           scrollToAnchor(target.slug);
           break;
         case "external":
-          event.preventDefault();
           void openUrl(target.url).catch((error) => console.error("failed to open URL", error));
           break;
         case "markdown":
-          event.preventDefault();
           onOpenLink(target.path, target.fragment);
           break;
         case "path":
-          event.preventDefault();
           void openPath(target.path).catch((error) => console.error("failed to open path", error));
           break;
         case "unresolved":

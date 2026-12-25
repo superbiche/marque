@@ -53,6 +53,16 @@ describe("workspace reducer", () => {
     expect(getActivePane(s).tabIds).toHaveLength(3);
   });
 
+  it("UPDATE_TAB_SOURCE records that a path leads elsewhere, the text being the same", () => {
+    let s = createInitialState("w");
+    s = open(s, "/latest.md", "same", "/v1.md");
+    const tabId = getActiveTab(s)!.id;
+    s = reduce(s, { type: "UPDATE_TAB_SOURCE", tabId, source: "same", realPath: "/v2.md" });
+    expect(s.tabs[tabId].realPath).toBe("/v2.md");
+    s = open(s, "/v2.md", "same");
+    expect(getActivePane(s).tabIds).toHaveLength(2);
+  });
+
   it("OPEN_FILE prefers the tab of that very path to another showing the file", () => {
     let s = createInitialState("w");
     s = open(s, "/latest.md", "one", "/v1.md");
