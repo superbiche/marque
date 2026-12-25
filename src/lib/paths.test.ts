@@ -24,6 +24,13 @@ describe("isWithin", () => {
     expect(isWithin("/home/u/docs/plans", "/home/u/docs")).toBe(true);
     expect(isWithin("/home/u/docs-old", "/home/u/docs")).toBe(false);
   });
+
+  it("ignores the case of Windows paths only", () => {
+    expect(isWithin("C:\\Docs\\plans", "c:\\docs")).toBe(true);
+    expect(isWithin("\\\\Server\\Share\\docs", "\\\\server\\share")).toBe(true);
+    expect(isWithin("c:\\DOCS", "C:\\docs")).toBe(true);
+    expect(isWithin("/home/u/Docs/plans", "/home/u/docs")).toBe(false);
+  });
 });
 
 describe("normalizePosixPath", () => {
