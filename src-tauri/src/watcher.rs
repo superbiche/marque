@@ -574,7 +574,9 @@ fn directory_to_watch(location: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Write;
     use std::sync::mpsc::{channel, Receiver};
+    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
@@ -660,9 +662,21 @@ mod tests {
             assert_eq!(folder_event_paths(&root, &events), Vec::<&Path>::new());
         }
 
-        fs::write(&file, "two").unwrap();
-        let events = batches.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(folder_event_paths(&root, &events).contains(&file.as_path()));
+        // A writer slower than the debounce, as a loaded machine can make any:
+        // on Linux the open is then a batch of its own, ahead of the change.
+        let mut writer = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        writer.write_all(b"two").unwrap();
+        drop(writer);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let events = batches
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the write was never reported");
+            if folder_event_paths(&root, &events).contains(&file.as_path()) {
+                break;
+            }
+        }
     }
 
     /// Generous: filesystem events are slow on loaded CI runners.
