@@ -1,4 +1,5 @@
 use crate::error::AppResult;
+use crate::paths;
 use ignore::{WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -89,8 +90,9 @@ pub fn folder_walk(root: &Path) -> ignore::Walk {
 /// Build the tree of markdown files for a folder root.
 /// Empty directories (no markdown descendants) are pruned.
 pub fn build_tree(root: &Path) -> AppResult<TreeNode> {
-    let files = collect_markdown_files_parallel(root);
-    Ok(build_tree_from_files(root, files))
+    let root = paths::verbatim(root);
+    let files = collect_markdown_files_parallel(&root);
+    Ok(build_tree_from_files(&root, files))
 }
 
 fn collect_markdown_files_parallel(root: &Path) -> Vec<(PathBuf, u64)> {
@@ -189,7 +191,7 @@ fn into_tree_node(name: String, path: PathBuf, is_dir: bool, tree: TreeMap) -> T
     }
     TreeNode {
         name,
-        path: path.to_string_lossy().into_owned(),
+        path: paths::plain(&path.to_string_lossy()),
         is_dir,
         modified: newest,
         children,
@@ -238,8 +240,8 @@ pub fn flatten_files(
         }
     } else {
         let abs = PathBuf::from(&node.path);
-        let rel = abs
-            .strip_prefix(folder_root)
+        let rel = paths::verbatim(&abs)
+            .strip_prefix(paths::verbatim(folder_root))
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| node.name.clone());
         out.push(IndexedFile {

@@ -1,3 +1,5 @@
+import { resolveReference } from "./paths";
+
 export type LinkTarget =
   | { kind: "anchor"; slug: string }
   | { kind: "external"; url: string }
@@ -16,36 +18,6 @@ function decodeHref(href: string): string {
   }
 }
 
-export function dirname(path: string): string {
-  const slash = path.lastIndexOf("/");
-  if (slash < 0) return ".";
-  if (slash === 0) return "/";
-  return path.slice(0, slash);
-}
-
-/** Normalize a POSIX path without using Node APIs in the webview bundle. */
-export function normalizePosixPath(path: string): string {
-  const absolute = path.startsWith("/");
-  const segments: string[] = [];
-
-  for (const segment of path.split("/")) {
-    if (!segment || segment === ".") continue;
-    if (segment === "..") {
-      if (segments.length > 0 && segments[segments.length - 1] !== "..") {
-        segments.pop();
-      } else if (!absolute) {
-        segments.push(segment);
-      }
-      continue;
-    }
-    segments.push(segment);
-  }
-
-  const normalized = segments.join("/");
-  if (absolute) return normalized ? `/${normalized}` : "/";
-  return normalized || ".";
-}
-
 /** Classify a raw markdown href for in-app navigation or system opening. */
 export function classifyLink(href: string, currentFilePath?: string): LinkTarget {
   const decoded = decodeHref(href);
@@ -61,13 +33,8 @@ export function classifyLink(href: string, currentFilePath?: string): LinkTarget
   const hash = decoded.indexOf("#");
   const pathPart = hash < 0 ? decoded : decoded.slice(0, hash);
   const fragment = hash < 0 ? undefined : decoded.slice(hash + 1);
-  const absolute = pathPart.startsWith("/");
-
-  if (!absolute && !currentFilePath) return { kind: "unresolved" };
-
-  const path = absolute
-    ? normalizePosixPath(pathPart)
-    : normalizePosixPath(`${dirname(currentFilePath!)}${pathPart ? `/${pathPart}` : ""}`);
+  const path = resolveReference(pathPart, currentFilePath);
+  if (path === null) return { kind: "unresolved" };
 
   if (MARKDOWN_EXTENSION.test(path)) {
     return fragment === undefined

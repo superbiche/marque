@@ -33,6 +33,8 @@ import {
   type TabState,
 } from "@/lib/workspace";
 import { cn } from "@/lib/utils";
+import { useWatchedFiles } from "@/lib/watchedFiles";
+import { basename } from "@/lib/paths";
 import { createPrintGuard, type PrintGuard } from "@/lib/printGuard";
 
 const WELCOME = `# Welcome to Marque
@@ -115,7 +117,7 @@ function AppShell() {
   const openFile = useCallback(async (path: string): Promise<boolean> => {
     try {
       const text = await tauri.readFile(path);
-      const title = path.split("/").pop() ?? path;
+      const title = basename(path);
       dispatch({ type: "OPEN_FILE", path, title, source: text });
       return true;
     } catch (err) {
@@ -157,12 +159,13 @@ function AppShell() {
   }, [refreshFolders]);
 
   // Re-read open files when they change on disk.
+  useWatchedFiles(state.tabs);
   useEffect(() => {
     const off = onFileChanged(async (paths) => {
       for (const tab of Object.values(tabsRef.current)) {
         if (tab.filePath && paths.includes(tab.filePath)) {
           try {
-            const text = await tauri.readFile(tab.filePath);
+            const text = await tauri.reloadFile(tab.filePath);
             dispatch({ type: "UPDATE_TAB_SOURCE", tabId: tab.id, source: text });
           } catch {
             // File may have been deleted; ignore

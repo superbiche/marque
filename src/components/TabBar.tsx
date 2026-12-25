@@ -7,6 +7,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { startFileDrag } from "@/lib/dragOut";
+import { basename } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import type { PaneState, TabState } from "@/lib/workspace";
 
@@ -28,10 +29,7 @@ interface Props {
 function tabLabel(tab: TabState | undefined): string {
   if (!tab) return "";
   if (tab.title === "Welcome") return "Welcome";
-  if (tab.filePath) {
-    const parts = tab.filePath.split("/");
-    return parts[parts.length - 1];
-  }
+  if (tab.filePath) return basename(tab.filePath);
   return tab.title;
 }
 

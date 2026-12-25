@@ -91,6 +91,13 @@ describe("workspace reducer", () => {
     expect(s.tabs[tabId].source).toBe("new");
   });
 
+  it("UPDATE_TAB_SOURCE with the same text changes nothing", () => {
+    let s = createInitialState("w");
+    s = open(s, "/a.md", "old");
+    const tabId = getActiveTab(s)!.id;
+    expect(reduce(s, { type: "UPDATE_TAB_SOURCE", tabId, source: "old" })).toBe(s);
+  });
+
   it("FOCUS_PANE switches active pane only when the id exists", () => {
     let s = createInitialState("w");
     s = open(s, "/a.md");

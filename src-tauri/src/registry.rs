@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::folder::{build_tree, flatten_files, IndexedFile, TreeNode};
+use crate::paths;
 use crate::settings::{Folder, Settings};
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
@@ -139,7 +140,7 @@ impl FolderRegistry {
         if !abs.is_dir() {
             return Err(AppError::Invalid("folder path is not a directory".into()));
         }
-        let path_str = abs.to_str().ok_or(AppError::NonUtf8Path)?.to_string();
+        let path_str = paths::plain(abs.to_str().ok_or(AppError::NonUtf8Path)?);
         let name = abs
             .file_name()
             .and_then(|name| name.to_str())
@@ -430,6 +431,30 @@ mod tests {
         assert!(registry.index_snapshot().is_empty());
         registry.refresh_folder(&folder.id);
         assert_eq!(registry.index_snapshot().len(), 1);
+    }
+
+    /// Meaningful on Windows, where `canonicalize` returns `\\?\` paths.
+    #[test]
+    fn a_registered_folder_and_its_files_are_never_spelled_verbatim() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("docs")).unwrap();
+        fs::write(dir.path().join("docs/a.md"), "x").unwrap();
+        let registry = FolderRegistry::from_settings(Settings::default());
+        let folder = registry.add_folder(dir.path().to_path_buf()).unwrap();
+        registry.refresh_folder(&folder.id);
+
+        let tree = registry.tree_or_empty(&folder.id).unwrap();
+        let file = &registry.index_snapshot()[0][0];
+        for path in [
+            &folder.path,
+            &tree.path,
+            &tree.children[0].path,
+            &tree.children[0].children[0].path,
+            &file.absolute_path,
+        ] {
+            assert!(!path.starts_with(r"\\?\"), "{path}");
+        }
+        assert_eq!(Path::new(&file.relative_path), Path::new("docs/a.md"));
     }
 
     #[test]

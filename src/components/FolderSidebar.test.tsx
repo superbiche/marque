@@ -14,6 +14,8 @@ const settings = vi.hoisted(() => {
     expandedDirs: [] as string[],
     /** Holds back the answer to `getExpandedDirs` while set. */
     delay: null as Promise<void> | null,
+    /** Answers `readFolderTree` instead of the POSIX tree while set. */
+    tree: null as TreeNode | null,
   };
 });
 
@@ -42,6 +44,7 @@ vi.mock("@/lib/tauri", () => ({
       settings.expandedDirs = [...dirs];
     },
     readFolderTree: async () =>
+      settings.tree ??
       dir("/root", [
         dir("/root/docs", [dir("/root/docs/guides", [file("/root/docs/guides/deep.md")])]),
         dir("/root/notes", [file("/root/notes/today.md")]),
@@ -60,7 +63,7 @@ const FOLDERS: AnnotatedFolder[] = [
 
 let root: Root | null = null;
 
-async function start() {
+async function start(folders = FOLDERS, pinnedFiles: string[] = []) {
   const host = document.createElement("div");
   document.body.replaceChildren(host);
   root = createRoot(host);
@@ -69,10 +72,10 @@ async function start() {
       <PreferencesProvider>
         <TooltipProvider>
           <FolderSidebar
-            folders={FOLDERS}
+            folders={folders}
             onOpenFile={() => {}}
             onOpenPalette={() => {}}
-            pinnedFiles={[]}
+            pinnedFiles={pinnedFiles}
             pinnedPaths={new Set()}
             onPinFile={() => {}}
             onUnpinFile={() => {}}
@@ -104,6 +107,7 @@ async function click(element: Element) {
 beforeEach(() => {
   settings.expandedDirs = [];
   settings.delay = null;
+  settings.tree = null;
   localStorage.clear();
 });
 
@@ -158,5 +162,39 @@ describe("FolderSidebar expansion state", () => {
     expect(row("guides")).toBeDefined();
     expect(row("today.md")).toBeDefined();
     expect([...settings.expandedDirs].sort()).toEqual(["/root/docs", "/root/notes"]);
+  });
+});
+
+/** Paths as the backend spells them on Windows. */
+describe("FolderSidebar with Windows paths", () => {
+  const folder = { ...FOLDERS[0], path: "C:\\root" };
+  const node = (name: string, path: string, children?: TreeNode[]): TreeNode => ({
+    name,
+    path,
+    is_dir: children !== undefined,
+    modified: 0,
+    children: children ?? [],
+  });
+
+  it("collapses every directory below the folder with collapse all", async () => {
+    settings.tree = node("root", "C:\\root", [
+      node("docs", "C:\\root\\docs", [
+        node("guides", "C:\\root\\docs\\guides", [
+          node("deep.md", "C:\\root\\docs\\guides\\deep.md"),
+        ]),
+      ]),
+    ]);
+    settings.expandedDirs = ["C:\\root\\docs", "C:\\root\\docs\\guides", "C:\\root-old\\docs"];
+    await start([folder]);
+    expect(row("deep.md")).toBeDefined();
+
+    await click(row("root")!.nextElementSibling!);
+    expect(row("guides")).toBeUndefined();
+    expect(settings.expandedDirs).toEqual(["C:\\root-old\\docs"]);
+  });
+
+  it("labels a pinned file with its name", async () => {
+    await start([], ["C:\\Users\\me\\plan.md"]);
+    expect(row("plan.md")?.title).toBe("C:\\Users\\me\\plan.md");
   });
 });

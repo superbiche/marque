@@ -1,5 +1,8 @@
 use crate::error::AppResult;
+use crate::highlights::{copy_with_suffix, HighlightsFile, BEFORE_PLAIN_PATHS};
+use crate::paths;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -138,6 +141,71 @@ impl Settings {
 
     pub fn unpin_file(&mut self, path: &str) {
         self.pinned_files.retain(|p| p != path);
+    }
+
+    /// Respell every stored path with `paths::plain`, and merge the entries
+    /// that then name the same path. Returns whether a path changed.
+    fn plain_paths(&mut self) -> bool {
+        let stored = self
+            .folders
+            .iter_mut()
+            .map(|folder| &mut folder.path)
+            .chain(&mut self.last_opened_file)
+            .chain(&mut self.recent_files)
+            .chain(&mut self.pinned_files)
+            .chain(&mut self.expanded_dirs);
+        let mut changed = false;
+        for path in stored {
+            let plain = paths::plain(path);
+            if plain != *path {
+                *path = plain;
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+
+        let mut folders: Vec<Folder> = Vec::with_capacity(self.folders.len());
+        for folder in std::mem::take(&mut self.folders) {
+            match folders.iter_mut().find(|kept| kept.path == folder.path) {
+                Some(kept) => kept.group = kept.group.take().or(folder.group),
+                None => folders.push(folder),
+            }
+        }
+        self.folders = folders;
+        for list in [
+            &mut self.recent_files,
+            &mut self.pinned_files,
+            &mut self.expanded_dirs,
+        ] {
+            let mut seen = HashSet::new();
+            list.retain(|path| seen.insert(path.clone()));
+        }
+        true
+    }
+}
+
+/// Move what Windows builds up to 0.4.12 stored under `\\?\` paths to the
+/// plain spelling, in the highlights and in `settings`. A file that changes is
+/// copied aside first. A second run finds nothing to do, and so does any run
+/// on another system.
+pub fn migrate_verbatim_paths(dir: &Path, settings: &mut Settings) {
+    // Highlights first: if they cannot move, the settings keep the old
+    // spelling too, and the next start tries both again.
+    if let Err(error) = HighlightsFile::migrate_verbatim_paths(dir) {
+        eprintln!("marque: could not migrate the paths of highlights: {error}");
+        return;
+    }
+    let mut migrated = settings.clone();
+    if !migrated.plain_paths() {
+        return;
+    }
+    match copy_with_suffix(&dir.join(FILE_NAME), BEFORE_PLAIN_PATHS)
+        .and_then(|_| migrated.save(dir))
+    {
+        Ok(()) => *settings = migrated,
+        Err(error) => eprintln!("marque: could not migrate the stored paths: {error}"),
     }
 }
 
@@ -445,6 +513,135 @@ mod tests {
         assert_eq!(settings.content_zoom, None);
         assert_eq!(settings.content_width, None);
         assert_eq!(settings.content_font, None);
+    }
+
+    /// Every file in `dir` whose name starts with `prefix`, sorted.
+    fn files_named(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(prefix))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn json(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn verbatim_paths_are_migrated_once_and_nothing_is_lost() {
+        let dir = tempdir().unwrap();
+        let settings_file = dir.path().join(FILE_NAME);
+        let highlights_file = dir.path().join("highlights.json");
+        let highlight = |id: u32, note: &str| {
+            serde_json::json!({
+                "id": format!("00000000-0000-4000-8000-{id:012}"),
+                "colour": "yellow",
+                "anchor": {
+                    "startLine": 0, "endLine": 1, "startOffset": 0, "length": 4,
+                    "hash": "0123456789abcdef",
+                },
+                "note": note,
+                "createdAt": "2026-12-01T10:00:00.000Z",
+                "updatedAt": "2026-12-01T10:00:00.000Z",
+            })
+        };
+        let old_highlights = serde_json::json!({
+            "version": 2,
+            "files": {
+                // Opened from the sidebar, then with the file dialog.
+                r"\\?\C:\docs\plan.md": [highlight(1, "sidebar")],
+                r"C:\docs\plan.md": [highlight(2, "dialog")],
+                r"\\?\UNC\server\share\a.md": [highlight(3, "share")],
+                r"C:\docs\other.md": [highlight(4, "kept")],
+            },
+        });
+        std::fs::write(&highlights_file, old_highlights.to_string()).unwrap();
+
+        let mut grouped = folder("f2", r"C:\docs");
+        grouped.group = Some("Plans".into());
+        let old_settings = Settings {
+            folders: vec![folder("f1", r"\\?\C:\docs"), grouped],
+            last_opened_file: Some(r"\\?\C:\docs\plan.md".into()),
+            recent_files: vec![
+                r"\\?\C:\docs\plan.md".into(),
+                r"C:\docs\other.md".into(),
+                r"C:\docs\plan.md".into(),
+            ],
+            pinned_files: vec![
+                r"C:\docs\other.md".into(),
+                r"\\?\C:\docs\plan.md".into(),
+                r"C:\docs\plan.md".into(),
+            ],
+            expanded_dirs: vec![r"\\?\C:\docs\sub".into()],
+            zoom: Some(1.2),
+            ..Default::default()
+        };
+        old_settings.save(dir.path()).unwrap();
+        let settings_before = std::fs::read(&settings_file).unwrap();
+        let highlights_before = std::fs::read(&highlights_file).unwrap();
+
+        let mut settings = old_settings;
+        migrate_verbatim_paths(dir.path(), &mut settings);
+
+        let saved = Settings::load_with_status(dir.path()).unwrap().settings;
+        for settings in [&settings, &saved] {
+            assert_eq!(settings.folders.len(), 1);
+            assert_eq!(settings.folders[0].id, "f1");
+            assert_eq!(settings.folders[0].path, r"C:\docs");
+            assert_eq!(settings.folders[0].group.as_deref(), Some("Plans"));
+            assert_eq!(settings.last_opened_file.as_deref(), Some(r"C:\docs\plan.md"));
+            assert_eq!(settings.recent_files, [r"C:\docs\plan.md", r"C:\docs\other.md"]);
+            assert_eq!(settings.pinned_files, [r"C:\docs\other.md", r"C:\docs\plan.md"]);
+            assert_eq!(settings.expanded_dirs, [r"C:\docs\sub"]);
+            assert_eq!(settings.zoom, Some(1.2));
+        }
+        assert_eq!(
+            json(&highlights_file)["files"],
+            serde_json::json!({
+                r"C:\docs\plan.md": [highlight(2, "dialog"), highlight(1, "sidebar")],
+                r"\\server\share\a.md": [highlight(3, "share")],
+                r"C:\docs\other.md": [highlight(4, "kept")],
+            })
+        );
+
+        // The originals are kept beside the migrated files.
+        let settings_copies = files_named(dir.path(), "settings.json.pre-plain-paths-");
+        let highlights_copies = files_named(dir.path(), "highlights.json.pre-plain-paths-");
+        assert_eq!(settings_copies.len(), 1);
+        assert_eq!(highlights_copies.len(), 1);
+        assert_eq!(std::fs::read(&settings_copies[0]).unwrap(), settings_before);
+        assert_eq!(std::fs::read(&highlights_copies[0]).unwrap(), highlights_before);
+
+        // A second run changes nothing and copies nothing.
+        let settings_after = std::fs::read(&settings_file).unwrap();
+        let highlights_after = std::fs::read(&highlights_file).unwrap();
+        migrate_verbatim_paths(dir.path(), &mut settings);
+        assert_eq!(std::fs::read(&settings_file).unwrap(), settings_after);
+        assert_eq!(std::fs::read(&highlights_file).unwrap(), highlights_after);
+        assert_eq!(files_named(dir.path(), "settings.json.pre-").len(), 1);
+        assert_eq!(files_named(dir.path(), "highlights.json.pre-").len(), 1);
+    }
+
+    #[test]
+    fn migration_leaves_posix_settings_untouched() {
+        let dir = tempdir().unwrap();
+        let mut settings = Settings {
+            folders: vec![folder("f1", "/tmp/a")],
+            recent_files: vec!["/tmp/a/x.md".into()],
+            ..Default::default()
+        };
+
+        migrate_verbatim_paths(dir.path(), &mut settings);
+
+        assert_eq!(settings.recent_files, ["/tmp/a/x.md"]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
