@@ -915,53 +915,6 @@ mod tests {
         assert_eq!(reports.try_recv().unwrap(), removed(&file));
     }
 
-    /// TEMPORARY: what the system sends for a move and a removal of a file
-    /// just written, raw and debounced. Printed past the test capture, so that
-    /// the CI log of each system shows it. Removed in the next commit.
-    #[test]
-    fn diagnostic_events_of_a_move_and_a_removal() {
-        for scenario in ["move", "remove"] {
-            let dir = tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            let file = root.join("plan.md");
-            fs::write(&file, "one").unwrap();
-            let (raw_sender, raw) = channel();
-            let mut watcher = notify::recommended_watcher(raw_sender).unwrap();
-            watcher.watch(&root, RecursiveMode::NonRecursive).unwrap();
-            let (sender, batches) = channel();
-            let mut debouncer = new_debouncer(GATHER, None, move |result: DebounceEventResult| {
-                if let Ok(events) = result {
-                    let _ = sender.send(events);
-                }
-            })
-            .unwrap();
-            debouncer.watch(&root, RecursiveMode::NonRecursive).unwrap();
-            std::thread::sleep(Duration::from_millis(700));
-            while raw.try_recv().is_ok() {}
-            while batches.try_recv().is_ok() {}
-
-            if scenario == "move" {
-                fs::rename(&file, root.join("done.md")).unwrap();
-            } else {
-                fs::remove_file(&file).unwrap();
-            }
-            std::thread::sleep(Duration::from_secs(2));
-
-            let names = |event: &Event| {
-                let names: Vec<_> = event.paths.iter().filter_map(|p| p.file_name()).collect();
-                format!("{:?} {names:?}", event.kind)
-            };
-            let mut log = std::io::stderr();
-            for event in raw.try_iter().flatten() {
-                writeln!(log, "DIAG {scenario} raw       {}", names(&event)).unwrap();
-            }
-            for event in batches.try_iter().flatten() {
-                writeln!(log, "DIAG {scenario} debounced {}", names(&event)).unwrap();
-            }
-            writeln!(log, "DIAG {scenario} end").unwrap();
-        }
-    }
-
     #[test]
     fn only_a_missing_file_is_gone() {
         let dir = tempdir().unwrap();
