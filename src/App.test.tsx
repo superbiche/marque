@@ -11,6 +11,10 @@ const backend = vi.hoisted(() => {
   return {
     target: { kind: "none" } as InitialTarget,
     files: {} as Record<string, string>,
+    /** Where a path leads, for the links and mapped drives among `files`. */
+    real: {} as Record<string, string>,
+    cliTarget: (_target: InitialTarget) => {},
+    drop: (_paths: string[]) => {},
     /** Every list sent by `setWatchedFiles`, in order. */
     watched: [] as string[][],
     /** The files opened (`readFile`) and re-read (`reloadFile`), in order. */
@@ -27,11 +31,13 @@ vi.mock("@/lib/tauri", () => {
       getInitialTarget: async () => backend.target,
       readFile: async (path: string) => {
         backend.opened.push(path);
-        return backend.files[path];
+        const realPath = backend.real[path] ?? path;
+        return { source: backend.files[realPath], realPath };
       },
       reloadFile: async (path: string) => {
         backend.reloaded.push(path);
-        return backend.files[path];
+        const realPath = backend.real[path] ?? path;
+        return { source: backend.files[realPath], realPath };
       },
       setWatchedFiles: async (paths: string[]) => {
         backend.watched.push(paths);
@@ -51,7 +57,10 @@ vi.mock("@/lib/tauri", () => {
       return () => {};
     },
     onFolderChanged: unlisten,
-    onCliTarget: unlisten,
+    onCliTarget: async (cb: (target: InitialTarget) => void) => {
+      backend.cliTarget = cb;
+      return () => {};
+    },
     onMenuAction: unlisten,
     onFolderWatchLimit: unlisten,
     onHighlightsFlushRequest: unlisten,
@@ -59,7 +68,12 @@ vi.mock("@/lib/tauri", () => {
   };
 });
 vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
+  getCurrentWebview: () => ({
+    onDragDropEvent: async (cb: (e: unknown) => void) => {
+      backend.drop = (paths) => cb({ payload: { type: "drop", paths } });
+      return () => {};
+    },
+  }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {}, openPath: async () => {} }));
@@ -67,9 +81,10 @@ vi.mock("@/lib/dragOut", () => ({ startFileDrag: () => {} }));
 
 let root: Root | null = null;
 
-async function start(path: string, source: string) {
-  backend.target = { kind: "file", path };
+async function start(path: string, source: string, name = path.split(/[\\/]/).pop()!) {
+  backend.target = { kind: "file", path, name };
   backend.files = { [path]: source };
+  backend.real = {};
   const host = document.createElement("div");
   document.body.replaceChildren(host);
   root = createRoot(host);
@@ -150,5 +165,70 @@ describe("a document on Windows", () => {
     await shows("Next");
     expect(tabLabels()).toEqual(["Welcome", "plan.md", "next.md"]);
     expect(backend.watched.at(-1)).toEqual([next, path]);
+  });
+});
+
+describe("a file reached by more than one path", () => {
+  const file = "/home/u/plans/plan-v3.md";
+  const link = "/home/u/latest.md";
+
+  it("has one tab, named as the command called it", async () => {
+    await start(file, "# Plan", "latest.md");
+    expect(tabLabels()).toEqual(["Welcome", "latest.md"]);
+
+    backend.real[link] = file;
+    await act(async () => backend.drop([link]));
+    await act(async () => backend.cliTarget({ kind: "file", path: file, name: "plan-v3.md" }));
+
+    expect(tabLabels()).toEqual(["Welcome", "latest.md"]);
+  });
+
+  it("has one tab when a mapped drive and its share both name it", async () => {
+    const share = "\\\\server\\plans\\plan.md";
+    await start("C:\\notes\\a.md", "# A");
+    backend.files[share] = "# Plan";
+    backend.real["Z:\\plan.md"] = share;
+
+    await act(async () => backend.drop(["Z:\\plan.md"]));
+    await shows("Plan");
+    await act(async () => backend.drop([share]));
+
+    expect(tabLabels()).toEqual(["Welcome", "a.md", "plan.md"]);
+    expect(backend.watched.at(-1)).toEqual(["C:\\notes\\a.md", "Z:\\plan.md"]);
+  });
+
+  it("scrolls to the heading a link names when it is open under another path", async () => {
+    const scrollTo = vi.spyOn(HTMLElement.prototype, "scrollTo");
+    await start("/home/u/index.md", `# Index\n\n[steps](${file}#steps)`);
+    backend.files[file] = "# Plan\n\n## Steps";
+    backend.real[link] = file;
+    await act(async () => backend.drop([link]));
+    await shows("Plan");
+    // A click on the index tab's label brings the index back.
+    await act(async () => (closeButtons()[1].previousElementSibling as HTMLElement).click());
+    await shows("Index");
+    scrollTo.mockClear();
+
+    await act(async () =>
+      document.querySelector<HTMLAnchorElement>(`a[href="${file}#steps"]`)!.click(),
+    );
+    await act(async () => {
+      await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+    });
+
+    expect(tabLabels()).toEqual(["Welcome", "index.md", "latest.md"]);
+    scrollTo.mockRestore();
+  });
+
+  it("follows a link that is pointed at another file", async () => {
+    await start(link, "# One");
+    backend.real[link] = file;
+    backend.files[file] = "# Two";
+    await act(async () => backend.fileChanged([link]));
+    await shows("Two");
+
+    // The tab is now that file's: opening it by name gives no second one.
+    await act(async () => backend.drop([file]));
+    expect(tabLabels()).toEqual(["Welcome", "latest.md"]);
   });
 });

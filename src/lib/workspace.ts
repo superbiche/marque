@@ -8,13 +8,17 @@
  *   - `activePaneId` is one of the panes.
  *   - A pane with no tabs is allowed momentarily during reduction;
  *     `closeEmptyPane()` is invoked at the end of every action.
+ *   - Opening a file never gives it a second tab, whatever path leads to it.
  */
 
 export type SplitDirection = "horizontal" | "vertical";
 
 export interface TabState {
   id: string;
+  /** The path the document was opened by: what is read, watched and copied. */
   filePath?: string;
+  /** The file `filePath` leads to, symlinks and mapped drives resolved. */
+  realPath?: string;
   title: string;
   source: string;
 }
@@ -35,9 +39,9 @@ export interface WorkspaceState {
 }
 
 export type Action =
-  | { type: "OPEN_FILE"; path: string; title: string; source: string; paneId?: string }
+  | { type: "OPEN_FILE"; path: string; realPath: string; title: string; source: string; paneId?: string }
   | { type: "OPEN_WELCOME"; source: string }
-  | { type: "UPDATE_TAB_SOURCE"; tabId: string; source: string }
+  | { type: "UPDATE_TAB_SOURCE"; tabId: string; source: string; realPath: string }
   | { type: "CLOSE_TAB"; tabId: string; paneId: string }
   | { type: "SWITCH_TAB"; paneId: string; tabId: string }
   | { type: "FOCUS_PANE"; paneId: string }
@@ -61,10 +65,14 @@ export function createInitialState(welcomeSource: string): WorkspaceState {
   };
 }
 
-function findTabByPath(state: WorkspaceState, path: string): { paneId: string; tabId: string } | null {
+function findTab(
+  state: WorkspaceState,
+  matches: (tab: TabState) => boolean,
+): { paneId: string; tabId: string } | null {
   for (const pane of state.panes) {
     for (const tabId of pane.tabIds) {
-      if (state.tabs[tabId]?.filePath === path) {
+      const tab = state.tabs[tabId];
+      if (tab && matches(tab)) {
         return { paneId: pane.id, tabId };
       }
     }
@@ -100,10 +108,21 @@ function compact(state: WorkspaceState): WorkspaceState {
 export function reduce(state: WorkspaceState, action: Action): WorkspaceState {
   switch (action.type) {
     case "OPEN_FILE": {
-      const existing = findTabByPath(state, action.path);
+      // The tab opened by this very path, else one showing the same file.
+      const samePath = findTab(state, (tab) => tab.filePath === action.path);
+      const existing = samePath ?? findTab(state, (tab) => tab.realPath === action.realPath);
       if (existing) {
+        // The path may lead elsewhere than when its tab read it.
+        const current = samePath
+          ? reduce(state, {
+              type: "UPDATE_TAB_SOURCE",
+              tabId: samePath.tabId,
+              source: action.source,
+              realPath: action.realPath,
+            })
+          : state;
         return {
-          ...withPane(state, existing.paneId, (p) => ({ ...p, activeTabId: existing.tabId })),
+          ...withPane(current, existing.paneId, (p) => ({ ...p, activeTabId: existing.tabId })),
           activePaneId: existing.paneId,
         };
       }
@@ -112,6 +131,7 @@ export function reduce(state: WorkspaceState, action: Action): WorkspaceState {
       const newTab: TabState = {
         id: tabId,
         filePath: action.path,
+        realPath: action.realPath,
         title: action.title,
         source: action.source,
       };
@@ -145,10 +165,13 @@ export function reduce(state: WorkspaceState, action: Action): WorkspaceState {
     case "UPDATE_TAB_SOURCE": {
       const t = state.tabs[action.tabId];
       // A change can be reported twice (folder watcher and open-file watcher).
-      if (!t || t.source === action.source) return state;
+      if (!t || (t.source === action.source && t.realPath === action.realPath)) return state;
       return {
         ...state,
-        tabs: { ...state.tabs, [action.tabId]: { ...t, source: action.source } },
+        tabs: {
+          ...state.tabs,
+          [action.tabId]: { ...t, source: action.source, realPath: action.realPath },
+        },
       };
     }
 

@@ -59,7 +59,7 @@ function AppShell() {
   const [state, dispatch] = useReducer(reduce, undefined, () => createInitialState(WELCOME));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [searchPaneId, setSearchPaneId] = useState<string | null>(null);
-  const [pendingFragment, setPendingFragment] = useState<{ path: string; fragment: string } | null>(null);
+  const [pendingFragment, setPendingFragment] = useState<{ realPath: string; fragment: string } | null>(null);
   const [folders, setFolders] = useState<AnnotatedFolder[]>([]);
   const [pinnedFiles, setPinnedFiles] = useState<string[]>([]);
   // Per-pane registry of rendered article elements, so the highlight panel's
@@ -114,29 +114,28 @@ function AppShell() {
     return list;
   }, []);
 
-  const openFile = useCallback(async (path: string): Promise<boolean> => {
+  /** `title` differs from the path's own name for a CLI call that named a link. */
+  const openFile = useCallback(async (path: string, title = basename(path), fragment?: string) => {
     try {
-      const text = await tauri.readFile(path);
-      const title = basename(path);
-      dispatch({ type: "OPEN_FILE", path, title, source: text });
-      return true;
+      const { source, realPath } = await tauri.readFile(path);
+      // Keyed by the file: the tab that shows it may have another path.
+      if (fragment !== undefined) setPendingFragment({ realPath, fragment });
+      dispatch({ type: "OPEN_FILE", path, realPath, title, source });
     } catch (err) {
       console.error("failed to read file", err);
-      return false;
     }
   }, []);
 
   const openLink = useCallback(async (path: string, fragment?: string) => {
-    setPendingFragment(fragment === undefined ? null : { path, fragment });
-    const opened = await openFile(path);
-    if (!opened) setPendingFragment(null);
+    setPendingFragment(null);
+    await openFile(path, undefined, fragment);
   }, [openFile]);
 
   // Initial load.
   useEffect(() => {
     (async () => {
       const target = await tauri.getInitialTarget();
-      if (target.kind === "file") openFile(target.path);
+      if (target.kind === "file") openFile(target.path, target.name);
       refreshFolders();
       tauri.listPinnedFiles().then((pinned) => {
         // A pin/unpin response carries the newer list; don't let a slow
@@ -165,8 +164,8 @@ function AppShell() {
       for (const tab of Object.values(tabsRef.current)) {
         if (tab.filePath && paths.includes(tab.filePath)) {
           try {
-            const text = await tauri.reloadFile(tab.filePath);
-            dispatch({ type: "UPDATE_TAB_SOURCE", tabId: tab.id, source: text });
+            const { source, realPath } = await tauri.reloadFile(tab.filePath);
+            dispatch({ type: "UPDATE_TAB_SOURCE", tabId: tab.id, source, realPath });
           } catch {
             // File may have been deleted; ignore
           }
@@ -181,7 +180,7 @@ function AppShell() {
   // CLI re-target via single-instance.
   useEffect(() => {
     const off = onCliTarget(async (t) => {
-      if (t.kind === "file") openFile(t.path);
+      if (t.kind === "file") openFile(t.path, t.name);
       if (t.kind === "folder") {
         const list = await refreshFolders();
         const folderId = list.find((folder) => folder.path === t.path)?.id;
@@ -532,7 +531,7 @@ function AppShell() {
   const renderPane = (paneId: string) => {
     const pane = state.panes.find((p) => p.id === paneId)!;
     const paneTab = pane.activeTabId ? state.tabs[pane.activeTabId] : undefined;
-    const fragment = pendingFragment && pendingFragment.path === paneTab?.filePath
+    const fragment = pendingFragment && pendingFragment.realPath === paneTab?.realPath
       ? pendingFragment.fragment
       : undefined;
     return (

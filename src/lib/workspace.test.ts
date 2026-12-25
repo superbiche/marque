@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { createInitialState, reduce, getActivePane, getActiveTab } from "./workspace";
 
-const open = (state: ReturnType<typeof createInitialState>, path: string, source = "x") =>
-  reduce(state, { type: "OPEN_FILE", path, title: path, source });
+const open = (
+  state: ReturnType<typeof createInitialState>,
+  path: string,
+  source = "x",
+  realPath = path,
+) => reduce(state, { type: "OPEN_FILE", path, realPath, title: path, source });
 
 describe("workspace reducer", () => {
   it("starts with one welcome tab in one pane", () => {
@@ -26,6 +30,42 @@ describe("workspace reducer", () => {
     s = open(s, "/a.md"); // same path again
     expect(getActivePane(s).tabIds).toHaveLength(3);
     expect(getActiveTab(s)?.filePath).toBe("/a.md");
+  });
+
+  it("OPEN_FILE gives a file one tab, whatever path leads to it", () => {
+    let s = createInitialState("w");
+    s = open(s, "/a.md");
+    s = open(s, "/b.md");
+    s = open(s, "/latest.md", "x", "/a.md");
+    expect(getActivePane(s).tabIds).toHaveLength(3);
+    expect(getActiveTab(s)?.filePath).toBe("/a.md");
+    expect(getActiveTab(s)?.title).toBe("/a.md");
+  });
+
+  it("OPEN_FILE of a path that now leads elsewhere refreshes its tab", () => {
+    let s = createInitialState("w");
+    s = open(s, "/latest.md", "one", "/v1.md");
+    s = open(s, "/latest.md", "two", "/v2.md");
+    expect(getActivePane(s).tabIds).toHaveLength(2);
+    expect(getActiveTab(s)).toMatchObject({ source: "two", realPath: "/v2.md" });
+    // The file it used to lead to is no longer shown anywhere.
+    s = open(s, "/v1.md", "one");
+    expect(getActivePane(s).tabIds).toHaveLength(3);
+  });
+
+  it("OPEN_FILE prefers the tab of that very path to another showing the file", () => {
+    let s = createInitialState("w");
+    s = open(s, "/latest.md", "one", "/v1.md");
+    s = open(s, "/v2.md", "two");
+    const [latest, v2] = getActivePane(s).tabIds.slice(1);
+    s = reduce(s, {
+      type: "UPDATE_TAB_SOURCE",
+      tabId: latest,
+      source: "two",
+      realPath: "/v2.md",
+    });
+    s = open(s, "/v2.md", "two");
+    expect(getActivePane(s).activeTabId).toBe(v2);
   });
 
   it("CLOSE_TAB removes the tab and picks a sibling as active", () => {
@@ -87,7 +127,7 @@ describe("workspace reducer", () => {
     let s = createInitialState("w");
     s = open(s, "/a.md", "old");
     const tabId = getActiveTab(s)!.id;
-    s = reduce(s, { type: "UPDATE_TAB_SOURCE", tabId, source: "new" });
+    s = reduce(s, { type: "UPDATE_TAB_SOURCE", tabId, source: "new", realPath: "/a.md" });
     expect(s.tabs[tabId].source).toBe("new");
   });
 
@@ -95,7 +135,9 @@ describe("workspace reducer", () => {
     let s = createInitialState("w");
     s = open(s, "/a.md", "old");
     const tabId = getActiveTab(s)!.id;
-    expect(reduce(s, { type: "UPDATE_TAB_SOURCE", tabId, source: "old" })).toBe(s);
+    expect(
+      reduce(s, { type: "UPDATE_TAB_SOURCE", tabId, source: "old", realPath: "/a.md" }),
+    ).toBe(s);
   });
 
   it("FOCUS_PANE switches active pane only when the id exists", () => {

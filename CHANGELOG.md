@@ -23,6 +23,7 @@ Renamed project from `marky` to `marque`. New home at [superbiche/marque](https:
 - Windows: a file is now spelled `C:\…` however it is opened, so the command line or a folder workspace and the file dialog share one tab, with its highlights and pin. Paths stored as `\\?\C:\…` are converted at the first start; `settings.json` and `highlights.json` are first copied to `*.pre-plain-paths-<time>`.
 - Windows: a palette search typed with `/` finds files in subfolders.
 - A file reloaded because it changed on disk keeps its place among the recent files.
+- A file reached through a symbolic link or a mapped drive opens in one tab, however it is opened. A tab opened from the command line through a link is named after the link.
 
 ### Changed
 - Dependencies: DOMPurify 3.5.1, the direct copy and Mermaid's, and `cookie` 0.18.4 under Tauri, for GHSA-hrxw-jjj6-2g2j (high), GHSA-qm7q-q8h9-jg8q and GHSA-8wcq-xq25-7fhm (medium).

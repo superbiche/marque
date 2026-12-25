@@ -486,7 +486,7 @@ pub fn run() {
         if let tauri::RunEvent::Opened { urls } = _event {
             for url in urls {
                 if let Ok(path) = url.to_file_path() {
-                    let target = cli::classify(&path);
+                    let target = cli::classify(&path, &path);
                     if target != cli::InitialTarget::None {
                         handle_target(_app_handle, target);
                         break;

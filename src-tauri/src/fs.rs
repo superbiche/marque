@@ -1,4 +1,5 @@
 use crate::error::{AppError, AppResult};
+use crate::paths;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
@@ -23,6 +24,16 @@ pub fn read_text<P: AsRef<Path>>(path: P) -> AppResult<String> {
 /// caller then grants nothing rather than trusting the lexical path.
 pub fn canonical_document_path(path: &str) -> Option<PathBuf> {
     std::fs::canonicalize(path).ok()
+}
+
+/// The file that `path` leads to, spelled as marque spells paths: a symlink,
+/// a mapped drive and the file itself give the same answer, so an open
+/// document is recognised however it is reached. `path` as given when the
+/// filesystem cannot resolve it.
+pub fn document_identity(path: &str) -> String {
+    canonical_document_path(path)
+        .and_then(|real| real.to_str().map(paths::plain))
+        .unwrap_or_else(|| path.to_string())
 }
 
 /// Directory the asset protocol may serve so that images referenced by
@@ -102,6 +113,55 @@ mod tests {
 
         let missing = dir.path().join("missing/../nope.md");
         assert_eq!(canonical_document_path(missing.to_str().unwrap()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_way_to_a_file_has_one_identity() {
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("plan.md"), "x").unwrap();
+        let linked_dir = dir.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked_dir).unwrap();
+        let linked_file = dir.path().join("latest.md");
+        std::os::unix::fs::symlink(real.join("plan.md"), &linked_file).unwrap();
+
+        let identity = document_identity(real.join("plan.md").to_str().unwrap());
+        for way in [linked_file, linked_dir.join("plan.md"), real.join("../real/plan.md")] {
+            assert_eq!(document_identity(way.to_str().unwrap()), identity, "{way:?}");
+        }
+    }
+
+    /// `subst` gives a directory a drive letter, as mapping a share does.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_reached_through_a_drive_letter_has_the_identity_of_the_file() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "x").unwrap();
+        let drive = ('D'..='Z')
+            .rev()
+            .map(|letter| format!("{letter}:"))
+            .find(|drive| !Path::new(&format!(r"{drive}\")).exists())
+            .expect("no free drive letter");
+        let subst = |args: &[&std::ffi::OsStr]| {
+            let status = std::process::Command::new("subst").args(args).status().unwrap();
+            assert!(status.success(), "subst {args:?}: {status}");
+        };
+        subst(&[drive.as_ref(), dir.path().as_os_str()]);
+        let through_drive = document_identity(&format!(r"{drive}\plan.md"));
+        subst(&[drive.as_ref(), "/D".as_ref()]);
+
+        assert_eq!(through_drive, document_identity(file.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_resolved_is_its_own_identity() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("missing.md");
+        let missing = missing.to_str().unwrap();
+        assert_eq!(document_identity(missing), missing);
     }
 
     #[test]
