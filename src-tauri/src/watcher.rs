@@ -6,7 +6,7 @@ use ignore::gitignore::GitignoreBuilder;
 use notify_debouncer_full::{
     new_debouncer,
     notify::event::{AccessKind, AccessMode, ModifyKind},
-    notify::{EventKind, RecursiveMode},
+    notify::{Event, EventKind, RecursiveMode, Watcher as _},
     DebounceEventResult,
     DebouncedEvent,
     Debouncer,
@@ -15,8 +15,9 @@ use notify_debouncer_full::{
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 pub const WATCH_LIMIT: usize = 10_000;
@@ -390,6 +391,11 @@ pub type SharedWatchers = Arc<Watchers>;
 ///
 /// It watches the directory of each file, not the file: editors and agents
 /// often save by renaming a new file over the old one.
+///
+/// It takes the events as the system sends them, not through the debouncer.
+/// That one reports the net change of a tree: a file it saw created or saved
+/// and then renamed is reported under the new name only, and one then removed
+/// is not reported at all.
 pub struct OpenFileWatcher {
     inner: Arc<OpenFiles>,
 }
@@ -409,7 +415,7 @@ struct OpenFiles {
 }
 
 struct OpenFileState {
-    debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    watcher: notify::RecommendedWatcher,
     /// Each open path, as the frontend spells it, with the paths under which
     /// a change to it is reported.
     files: HashMap<String, Vec<PathBuf>>,
@@ -421,29 +427,27 @@ struct OpenFileState {
 impl OpenFileWatcher {
     /// `report` receives the open paths, spelled as they were given.
     pub fn new(report: impl Fn(OpenFileEvent) + Send + Sync + 'static) -> anyhow::Result<Self> {
-        let weak_slot = Arc::new(parking_lot::Mutex::new(Weak::<OpenFiles>::new()));
-        let callback_slot = Arc::clone(&weak_slot);
-        let debouncer = new_debouncer(
-            Duration::from_millis(200),
-            None,
-            move |result: DebounceEventResult| {
-                if let Ok(events) = result {
-                    if let Some(inner) = callback_slot.lock().upgrade() {
-                        inner.handle_events(events);
-                    }
-                }
-            },
-        )?;
+        let (sender, events) = channel();
         let inner = Arc::new(OpenFiles {
             report: Box::new(report),
             state: parking_lot::Mutex::new(OpenFileState {
-                debouncer,
+                watcher: notify::recommended_watcher(sender)?,
                 files: HashMap::new(),
                 directories: HashSet::new(),
                 removed: HashSet::new(),
             }),
         });
-        *weak_slot.lock() = Arc::downgrade(&inner);
+        let weak = Arc::downgrade(&inner);
+        // Ends with the watcher: dropping it closes the channel.
+        std::thread::Builder::new()
+            .name("open-files".into())
+            .spawn(move || {
+                while let Ok(first) = events.recv() {
+                    let batch = gather(first, &events);
+                    let Some(inner) = weak.upgrade() else { break };
+                    inner.handle_events(batch);
+                }
+            })?;
         Ok(Self { inner })
     }
 
@@ -469,7 +473,7 @@ impl OpenFileWatcher {
 }
 
 impl OpenFiles {
-    fn handle_events(&self, events: Vec<DebouncedEvent>) {
+    fn handle_events(&self, events: Vec<Event>) {
         let mut state = self.state.lock();
         let mut changed = HashSet::new();
         for event in events.iter().filter(|event| changes_content(&event.kind)) {
@@ -484,7 +488,7 @@ impl OpenFiles {
                 // The OS watch follows the old directory, not its path: drop
                 // it, `resync` watches whatever is at the path now.
                 if moved && state.directories.remove(path) {
-                    let _ = state.debouncer.unwatch(path);
+                    let _ = state.watcher.unwatch(path);
                 }
                 for (file, locations) in &state.files {
                     if locations.iter().any(|location| {
@@ -550,11 +554,11 @@ impl OpenFileState {
         let (to_remove, to_add) = watch_set_diff(&self.directories, &desired);
         for directory in to_remove {
             // Best-effort: a deleted directory has left the OS watch set.
-            let _ = self.debouncer.unwatch(&directory);
+            let _ = self.watcher.unwatch(&directory);
             self.directories.remove(&directory);
         }
         for directory in to_add {
-            match self.debouncer.watch(&directory, RecursiveMode::NonRecursive) {
+            match self.watcher.watch(&directory, RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     self.directories.insert(directory);
                 }
@@ -565,6 +569,22 @@ impl OpenFileState {
             }
         }
     }
+}
+
+/// How long events are gathered before the open files are looked at.
+const GATHER: Duration = Duration::from_millis(200);
+
+/// `first` and the events that follow it within `GATHER`.
+fn gather(first: notify::Result<Event>, events: &Receiver<notify::Result<Event>>) -> Vec<Event> {
+    let deadline = Instant::now() + GATHER;
+    let mut batch: Vec<Event> = first.into_iter().collect();
+    // The clock is read too: a file written without pause would never yield.
+    while Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(event) = events.recv_timeout(left) else { break };
+        batch.extend(event);
+    }
+    batch
 }
 
 /// Whether there is no file at `path` any more. An error that does not say so
@@ -622,8 +642,6 @@ mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
-    use std::sync::mpsc::{channel, Receiver};
-    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
@@ -686,7 +704,7 @@ mod tests {
         fs::write(&file, "one").unwrap();
         let root = docs.parent().unwrap().to_path_buf();
 
-        let (sender, batches) = std::sync::mpsc::channel();
+        let (sender, batches) = channel();
         let mut debouncer = new_debouncer(
             Duration::from_millis(200),
             None,
@@ -868,6 +886,25 @@ mod tests {
         assert_eq!(reports.recv_timeout(WAIT).unwrap(), removed(&file));
     }
 
+    /// Saved and moved away at once: a debouncer that reports the net change
+    /// names the new file only.
+    #[test]
+    fn an_open_file_moved_away_right_after_a_save_is_reported_as_removed() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        fs::write(&file, "one").unwrap();
+        let (watcher, reports) = open_file_watcher();
+        watcher.set(vec![string(&file)]);
+        settle(&reports);
+
+        let temporary = dir.path().join(".plan.md.swp");
+        fs::write(&temporary, "two").unwrap();
+        fs::rename(&temporary, &file).unwrap();
+        fs::rename(&file, dir.path().join("done.md")).unwrap();
+        // The save may be seen on its own first.
+        while reports.recv_timeout(WAIT).unwrap() != removed(&file) {}
+    }
+
     /// Deleted between its first read and the watch.
     #[test]
     fn a_file_already_gone_when_it_is_watched_is_reported_as_removed() {
@@ -876,6 +913,32 @@ mod tests {
         let (watcher, reports) = open_file_watcher();
         watcher.set(vec![string(&file)]);
         assert_eq!(reports.try_recv().unwrap(), removed(&file));
+    }
+
+    #[test]
+    fn only_a_missing_file_is_gone() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        assert!(is_gone(&file));
+        fs::write(&file, "x").unwrap();
+        assert!(!is_gone(&file));
+        // The folder it was in is a file now.
+        assert!(is_gone(&file.join("below.md")));
+        // A folder has taken its place.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(is_gone(&file));
+    }
+
+    /// An error other than "not found" says nothing about the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_not_gone() {
+        let dir = tempdir().unwrap();
+        let cycle = dir.path().join("cycle.md");
+        std::os::unix::fs::symlink(&cycle, &cycle).unwrap();
+        assert!(fs::metadata(&cycle).is_err());
+        assert!(!is_gone(&cycle));
     }
 
     #[cfg(unix)]
