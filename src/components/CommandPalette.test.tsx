@@ -164,6 +164,25 @@ describe("CommandPalette file results", () => {
     expect(onOpenFile).toHaveBeenCalledTimes(1);
   });
 
+  it("labels a Windows result with the file's name", async () => {
+    await act(async () => {
+      root.render(renderPalette(vi.fn()));
+    });
+
+    await typeInto("setup");
+    await until(() => searches.has("setup"), "the 'setup' search to be issued");
+    searches.get("setup")!.resolve([
+      {
+        ...file("docs", "guides\\setup.md"),
+        absolute_path: "C:\\docs\\guides\\setup.md",
+      },
+    ]);
+    await act(async () => {
+      await sleep(50);
+    });
+    expect(items()[0].querySelector(".font-medium")?.textContent).toBe("setup.md");
+  });
+
   it("shows the current query's file results, in the order they arrived, when the response lands", async () => {
     const onOpenFile = vi.fn();
     await act(async () => {

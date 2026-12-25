@@ -5,6 +5,7 @@ mod folder;
 mod fs;
 mod highlights;
 mod menu;
+mod paths;
 mod registry;
 mod search;
 mod settings;
@@ -14,10 +15,10 @@ use commands::InitialTargetState;
 use parking_lot::Mutex;
 use registry::{FolderRegistry, SharedRegistry};
 use settings::{settings_dir, Settings};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::Manager;
-use watcher::{hydrate_folder, hydrate_folders, SharedWatchers, Watchers};
+use watcher::{hydrate_folder, hydrate_folders, OpenFileWatcher, SharedWatchers, Watchers};
 
 /// Event asking the frontend to flush pending highlights saves before the
 /// window is destroyed; the frontend answers with the `confirm_close`
@@ -283,8 +284,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            handle_target(app, cli::resolve(&argv));
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            handle_target(app, cli::resolve_from(&argv, Path::new(&cwd)));
         }))
         // Route native menu item clicks. Dormant on Linux/Windows: no menu is
         // installed there, so no menu event can ever arrive.
@@ -388,7 +389,8 @@ pub fn run() {
         .setup(move |app| {
             settings::migrate_legacy_settings();
             let dir = settings_dir();
-            let loaded_settings = Settings::load_with_status(&dir)?;
+            let mut loaded_settings = Settings::load_with_status(&dir)?;
+            settings::migrate_verbatim_paths(&dir, &mut loaded_settings.settings);
             let registry: SharedRegistry = Arc::new(FolderRegistry::from_settings(loaded_settings.settings));
             let watchers: SharedWatchers = Arc::new(Watchers::default());
 
@@ -417,6 +419,18 @@ pub fn run() {
             app.manage(Arc::clone(&watchers));
             hydrate_folders(app.handle().clone(), registry, watchers);
 
+            // Without it the app still opens documents; only folder
+            // workspaces reload them then.
+            let handle = app.handle().clone();
+            match OpenFileWatcher::new(move |paths| {
+                let _ = tauri::Emitter::emit(&handle, "file://changed", &paths);
+            }) {
+                Ok(open_files) => {
+                    app.manage(open_files);
+                }
+                Err(error) => eprintln!("marque: failed to watch open files: {error}"),
+            }
+
             // Replace Tauri's default macOS menu bar with marque's own menu.
             // On other platforms no menu is installed and every shortcut is
             // handled by the webview keydown handler.
@@ -434,6 +448,8 @@ pub fn run() {
             commands::get_initial_target,
             commands::set_initial_target,
             commands::read_file,
+            commands::reload_file,
+            commands::set_watched_files,
             commands::list_folders,
             commands::list_folders_grouped,
             commands::add_folder,

@@ -5,7 +5,7 @@ use crate::highlights::{Highlight, HighlightsFile, MAX_HIGHLIGHTS_PER_FILE, MAX_
 use crate::registry::SharedRegistry;
 use crate::search::{search, SearchResult};
 use crate::settings::{settings_dir, Folder, SettingsLoadStatus};
-use crate::watcher::{hydrate_folder, SharedWatchers};
+use crate::watcher::{hydrate_folder, OpenFileWatcher, SharedWatchers};
 use anyhow::Context as _;
 use parking_lot::Mutex;
 use std::path::PathBuf;
@@ -45,28 +45,55 @@ pub fn set_initial_target(target: InitialTarget, state: State<'_, InitialTargetS
     *state.0.lock() = target;
 }
 
+/// Open a document: read it and put it first among the recent files.
 #[tauri::command]
 pub fn read_file(
     app: AppHandle,
     path: String,
     registry: State<'_, SharedRegistry>,
 ) -> AppResult<String> {
-    let contents = crate::fs::read_text(&path)?;
+    let contents = read_document(&app, &path, &registry)?;
+    registry.push_recent(path);
+    Arc::clone(&*registry).persist_async(settings_dir());
+    Ok(contents)
+}
+
+/// Read an open document again because it changed on disk. Nobody opened it,
+/// so the recent files stay as they are.
+#[tauri::command]
+pub fn reload_file(
+    app: AppHandle,
+    path: String,
+    registry: State<'_, SharedRegistry>,
+) -> AppResult<String> {
+    read_document(&app, &path, &registry)
+}
+
+/// Read a document and let the webview load the images next to it.
+fn read_document(app: &AppHandle, path: &str, registry: &SharedRegistry) -> AppResult<String> {
+    let contents = crate::fs::read_text(path)?;
     // Resolve symlinks and `..` before choosing what the asset protocol may
     // serve, so the grant lands on the document's real directory. If the path
     // cannot be resolved, grant nothing: the document still renders, its
     // local images do not.
-    if let Some(document) = crate::fs::canonical_document_path(&path) {
+    if let Some(document) = crate::fs::canonical_document_path(path) {
         let folder_root = registry.folder_root_containing(&document);
-        if let Err(error) = crate::fs::grant_asset_scope(&app, &document, folder_root) {
+        if let Err(error) = crate::fs::grant_asset_scope(app, &document, folder_root) {
             eprintln!("marque: {error}");
         }
     } else {
         eprintln!("marque: could not resolve {path}; local images will not load");
     }
-    registry.push_recent(path);
-    Arc::clone(&*registry).persist_async(settings_dir());
     Ok(contents)
+}
+
+/// Watch exactly these documents, the ones open in tabs, for live reload.
+/// Not `async`: calls must be applied in the order the tabs changed.
+#[tauri::command]
+pub fn set_watched_files(app: AppHandle, paths: Vec<String>) {
+    if let Some(watcher) = app.try_state::<OpenFileWatcher>() {
+        watcher.set(paths);
+    }
 }
 
 #[tauri::command]
