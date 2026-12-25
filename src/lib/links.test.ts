@@ -74,6 +74,19 @@ describe("classifyLink", () => {
     expect(classifyLink("%5C%5Cattacker%5Cshare%5Ca.md", doc)).toEqual({ kind: "unresolved" });
   });
 
+  it("reads a letter before a colon as a drive, never as a URL scheme", () => {
+    const doc = "C:\\repo\\docs\\plan.md";
+    expect(classifyLink("D%3A/notes/a.md", doc)).toEqual({
+      kind: "markdown",
+      path: "D:\\notes\\a.md",
+    });
+    // `C:foo` is relative to a working directory that a document does not have.
+    expect(classifyLink("C%3Afoo", doc)).toEqual({ kind: "unresolved" });
+    expect(classifyLink("C:foo", doc)).toEqual({ kind: "unresolved" });
+    expect(classifyLink("C:foo", "/docs/readme.md")).toEqual({ kind: "unresolved" });
+    expect(classifyLink("C:foo")).toEqual({ kind: "unresolved" });
+  });
+
   it("does not guess a relative path without a current document", () => {
     expect(classifyLink("./guide.md")).toEqual({ kind: "unresolved" });
     expect(classifyLink("../diagram.svg#part")).toEqual({ kind: "unresolved" });
